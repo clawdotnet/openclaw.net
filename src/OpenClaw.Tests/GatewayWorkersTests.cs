@@ -1261,12 +1261,14 @@ public sealed class GatewayWorkersTests
             {
                 Assert.Equal("group-1", evt.RecipientId);
                 Assert.Equal("acc-1", evt.AccountId);
+                Assert.Equal("msg-group", evt.MessageId);
                 Assert.True(evt.IsTyping);
             },
             evt =>
             {
                 Assert.Equal("group-1", evt.RecipientId);
                 Assert.Equal("acc-1", evt.AccountId);
+                Assert.Equal("msg-group", evt.MessageId);
                 Assert.False(evt.IsTyping);
             });
         Assert.Contains(adapter.ReadReceiptEvents, evt => evt.MessageId == "msg-group" && evt.AccountId == "acc-1");
@@ -1903,7 +1905,7 @@ public sealed class GatewayWorkersTests
         public string ChannelId { get; } = channelId;
         public string? SelfId { get; init; }
         public IReadOnlyList<string> SelfIds => string.IsNullOrWhiteSpace(SelfId) ? [] : [SelfId];
-        public List<(string RecipientId, string? AccountId, bool IsTyping)> TypingEvents { get; } = [];
+        public List<(string RecipientId, string? AccountId, bool IsTyping, string? MessageId)> TypingEvents { get; } = [];
         public List<(string MessageId, string? AccountId)> ReadReceiptEvents { get; } = [];
 
         public event Func<InboundMessage, CancellationToken, ValueTask> OnMessageReceived
@@ -1917,6 +1919,9 @@ public sealed class GatewayWorkersTests
         public ValueTask SendAsync(OutboundMessage message, CancellationToken ct)
             => _messages.Writer.WriteAsync(message, ct);
 
+        public ValueTask SendTypingAsync(string recipientId, bool isTyping, string? accountId, CancellationToken ct)
+            => SendTypingAsync(recipientId, isTyping, accountId, messageId: null, ct);
+
         public ValueTask SendTypingAsync(
             string recipientId,
             bool isTyping,
@@ -1924,8 +1929,7 @@ public sealed class GatewayWorkersTests
             string? messageId,
             CancellationToken ct)
         {
-            _ = messageId;
-            TypingEvents.Add((recipientId, accountId, isTyping));
+            TypingEvents.Add((recipientId, accountId, isTyping, messageId));
             return ValueTask.CompletedTask;
         }
 

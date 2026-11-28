@@ -46,7 +46,7 @@ When `TypingIndicator` is enabled, Gateway typing start/stop hooks call Feishu r
 1. Start → `POST /im/v1/messages/{message_id}/reactions` with `emoji_type: Typing`
 2. Stop / restart / dispose → `DELETE /im/v1/messages/{message_id}/reactions/{reaction_id}`
 
-Requires the inbound message id; without it the hook is a no-op. Failures are logged and swallowed so typing never breaks the agent turn.
+Requires the inbound message ID and an app with permission to send and delete message reactions (for example, `im:message.reactions:write_only`). Without the ID the hook is a no-op. Failures are logged without failing the agent turn. If a delete fails, the adapter retains the reaction ID for later cleanup.
 
 ### DingTalk
 

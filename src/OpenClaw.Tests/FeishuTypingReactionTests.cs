@@ -32,9 +32,10 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        var channel = CreateChannelWithToken(http, typingIndicator: true);
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
 
         await channel.SetTypingReactionAsync("om_msg_1", true, CancellationToken.None);
+        channel.SetRuntimeConfig(new FeishuChannelConfig { Enabled = true, TypingIndicator = false });
         await channel.SetTypingReactionAsync("om_msg_1", false, CancellationToken.None);
 
         Assert.Equal(2, calls.Count);
@@ -70,7 +71,7 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        var channel = CreateChannelWithToken(http, typingIndicator: true);
+        var channel = CreateChannelWithCredentials(http, typingIndicator: true);
 
         await channel.SetTypingReactionAsync("om_dispose", true, CancellationToken.None);
         await channel.DisposeAsync();
@@ -94,7 +95,7 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        var channel = CreateChannelWithToken(http, typingIndicator: false);
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: false);
 
         await channel.SendTypingAsync(
             "ou_user",
@@ -119,7 +120,7 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        var channel = CreateChannelWithToken(http, typingIndicator: true);
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
 
         await channel.SendTypingAsync(
             "ou_user",
@@ -131,28 +132,136 @@ public sealed class FeishuTypingReactionTests
         Assert.Empty(calls);
     }
 
-    private static FeishuChannel CreateChannelWithToken(HttpClient http, bool typingIndicator)
+    [Theory]
+    [InlineData(HttpStatusCode.ServiceUnavailable, 0)]
+    [InlineData(HttpStatusCode.OK, 230001)]
+    public async Task SendTypingAsync_WhenDeleteFails_ShouldRetryOnDispose(HttpStatusCode status, int code)
+    {
+        var deletes = new List<string>();
+        using var http = new HttpClient(new RecordingHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+                return JsonResponse("""{"code":0,"data":{"reaction_id":"retry-id"}}""");
+
+            deletes.Add(req.RequestUri!.AbsolutePath);
+            return deletes.Count == 1 ? JsonResponse($$"""{"code":{{code}}}""", status) : JsonResponse("""{"code":0}""");
+        }));
+        var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+
+        await channel.SendTypingAsync("ou_user", true, null, "om_retry", CancellationToken.None);
+        await channel.SendTypingAsync("ou_user", false, null, "om_retry", CancellationToken.None);
+        await channel.DisposeAsync();
+
+        Assert.Equal(2, deletes.Count);
+        Assert.All(deletes, path => Assert.EndsWith("/om_retry/reactions/retry-id", path, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SendTypingAsync_WhenTurnEndsDuringCreate_ShouldDeleteTheLateReaction()
+    {
+        var postStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var postResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deletes = new List<string>();
+        using var http = new HttpClient(new RecordingHandler((req, ct) =>
+        {
+            if (req.Method == HttpMethod.Post)
+            {
+                postStarted.TrySetResult();
+                return postResponse.Task.WaitAsync(ct);
+            }
+
+            deletes.Add(req.RequestUri!.AbsolutePath);
+            return Task.FromResult(JsonResponse("""{"code":0}"""));
+        }));
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        using var turn = new CancellationTokenSource();
+
+        var start = channel.SendTypingAsync("ou_user", true, null, "om_late", turn.Token).AsTask();
+        await postStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        turn.Cancel();
+        var stop = channel.SendTypingAsync("ou_user", false, null, "om_late", CancellationToken.None).AsTask();
+        postResponse.SetResult(JsonResponse("""{"code":0,"data":{"reaction_id":"late-id"}}"""));
+        await Task.WhenAll(start, stop).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Assert.EndsWith("/om_late/reactions/late-id", Assert.Single(deletes), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task RestartAsync_WhenCreateIsInFlight_ShouldCleanUpAfterItCompletes()
+    {
+        var postStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var postResponse = new TaskCompletionSource<HttpResponseMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var deletes = new List<string>();
+        using var http = new HttpClient(new RecordingHandler((req, ct) =>
+        {
+            if (req.Method == HttpMethod.Post)
+            {
+                postStarted.TrySetResult();
+                return postResponse.Task.WaitAsync(ct);
+            }
+
+            deletes.Add(req.RequestUri!.AbsolutePath);
+            return Task.FromResult(JsonResponse("""{"code":0}"""));
+        }));
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        var ct = TestContext.Current.CancellationToken;
+        var start = channel.SendTypingAsync("ou_user", true, null, "om_restart", ct).AsTask();
+        await postStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        channel.SetRuntimeConfig(new FeishuChannelConfig { Enabled = false });
+        var restart = channel.RestartAsync(ct);
+        postResponse.SetResult(JsonResponse("""{"code":0,"data":{"reaction_id":"restart-id"}}"""));
+        await Task.WhenAll(start, restart).WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        Assert.EndsWith("/om_restart/reactions/restart-id", Assert.Single(deletes), StringComparison.Ordinal);
+    }
+
+    private static FeishuChannel CreateChannelWithCredentials(HttpClient http, bool typingIndicator)
     {
         var channel = new FeishuChannel(
-            new FeishuChannelConfig { TypingIndicator = typingIndicator },
+            new FeishuChannelConfig { Enabled = true, TypingIndicator = typingIndicator },
             NullLogger<FeishuChannel>.Instance,
             http);
 
         typeof(FeishuChannel)
-            .GetField("_appAccessToken", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(channel, "fixture-token");
+            .GetField("_appId", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(channel, "fixture-app");
         typeof(FeishuChannel)
-            .GetField("_tokenExpiry", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(channel, DateTimeOffset.UtcNow.AddHours(1));
+            .GetField("_appSecret", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(channel, "fixture-secret");
 
         return channel;
     }
 
-    private sealed class RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK)
+        => new(status) { Content = new StringContent(json) };
+
+    private sealed class RecordingHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send)
+        : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(
+        public RecordingHandler(Func<HttpRequestMessage, HttpResponseMessage> send)
+            : this((request, _) => Task.FromResult(send(request)))
+        {
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
-            => Task.FromResult(send(request));
+        {
+            if (request.RequestUri!.AbsolutePath.EndsWith("/auth/v3/tenant_access_token/internal", StringComparison.Ordinal))
+            {
+                Assert.Equal(HttpMethod.Post, request.Method);
+                Assert.Equal(
+                    """{"app_id":"fixture-app","app_secret":"fixture-secret"}""",
+                    await request.Content!.ReadAsStringAsync(cancellationToken));
+                return JsonResponse("""{"code":0,"tenant_access_token":"fixture-tenant-token","expire":7200}""");
+            }
+
+            Assert.Equal("Bearer fixture-tenant-token", request.Headers.Authorization?.ToString());
+            if (request.Method == HttpMethod.Post)
+                Assert.Equal(
+                    """{"reaction_type":{"emoji_type":"Typing"}}""",
+                    await request.Content!.ReadAsStringAsync(cancellationToken));
+            return await send(request, cancellationToken);
+        }
     }
 }

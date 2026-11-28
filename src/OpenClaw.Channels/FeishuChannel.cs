@@ -1,5 +1,4 @@
 using System.Buffers;
-using System.Collections.Concurrent;
 using System.Linq;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -27,6 +26,8 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
 
     // Client-side heartbeat interval — Feishu server expects periodic pings
     private const int HeartbeatIntervalMs = 120_000;
+    private const int MaxTrackedTypingReactions = 256;
+    private static readonly TimeSpan TypingRequestTimeout = TimeSpan.FromSeconds(5);
 
     private readonly FeishuChannelConfig _initialConfig;
     private readonly HttpClient _http;
@@ -61,9 +62,12 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     // Protects against Feishu event retries and replays after WebSocket reconnects / restarts.
     private readonly FeishuMessageDedup _dedup = new();
 
-    // message_id → reaction_id for Typing indicator cleanup.
-    private readonly ConcurrentDictionary<string, string> _typingReactionIds =
-        new(StringComparer.Ordinal);
+    // Serialize typing operations with credential changes so stop cannot overtake start.
+    private readonly SemaphoreSlim _typingGate = new(1, 1);
+    private readonly Dictionary<(string AppId, string MessageId), string> _typingReactionIds = [];
+    private string? _typingTenantToken;
+    private DateTimeOffset _typingTenantTokenExpiry;
+    private bool _typingDisposed;
 
     public FeishuChannel(
         FeishuChannelConfig initialConfig,
@@ -85,7 +89,7 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
 
     /// <inheritdoc />
     public IReadOnlyList<string> SelfIds =>
-        string.IsNullOrWhiteSpace(_botOpenId) ? [] : [_botOpenId];
+        _botOpenId is { Length: > 0 } id ? [id] : [];
 
     public event Func<InboundMessage, CancellationToken, ValueTask>? OnMessageReceived;
 
@@ -145,11 +149,9 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     public async Task RestartAsync(CancellationToken ct)
     {
         await _restartLock.WaitAsync(ct);
+        var typingGateHeld = false;
         try
         {
-            // Drop Typing reactions while the old token is still usable.
-            await ClearTypingReactionsAsync(ct).ConfigureAwait(false);
-
             // Cancel and await the old loop
             if (_cts is not null)
             {
@@ -174,6 +176,14 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
                 _receiveLoop = null;
             }
 
+            // Once the old loop is stopped, finish restarting even if the request is canceled.
+            await _typingGate.WaitAsync().ConfigureAwait(false);
+            typingGateHeld = true;
+            if (_typingDisposed)
+                return;
+            await ClearTypingReactionsAsync(ct).ConfigureAwait(false);
+            _typingTenantToken = null;
+
             var cfg = GetEffectiveConfig();
             if (!cfg.Enabled)
             {
@@ -196,6 +206,8 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         }
         finally
         {
+            if (typingGateHeld)
+                _typingGate.Release();
             _restartLock.Release();
         }
     }
@@ -1119,7 +1131,11 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     // ──────────────────────────── Typing reaction ─────────────────────────────
 
     /// <inheritdoc />
-    public async ValueTask SendTypingAsync(
+    public ValueTask SendTypingAsync(string recipientId, bool isTyping, string? accountId, CancellationToken ct)
+        => ValueTask.CompletedTask; // Feishu needs a message ID.
+
+    /// <inheritdoc />
+    public ValueTask SendTypingAsync(
         string recipientId,
         bool isTyping,
         string? accountId,
@@ -1129,13 +1145,9 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         _ = recipientId;
         _ = accountId;
 
-        if (string.IsNullOrWhiteSpace(messageId))
-            return;
-
-        if (!GetEffectiveConfig().TypingIndicator)
-            return;
-
-        await SetTypingReactionAsync(messageId, isTyping, ct).ConfigureAwait(false);
+        return string.IsNullOrWhiteSpace(messageId)
+            ? ValueTask.CompletedTask
+            : new ValueTask(SetTypingReactionAsync(messageId, isTyping, ct));
     }
 
     /// <inheritdoc />
@@ -1166,12 +1178,44 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
 
         try
         {
-            await RefreshAppTokenAsync(ct).ConfigureAwait(false);
+            await _typingGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                if (_typingDisposed || _appId is not { Length: > 0 } appId)
+                    return;
 
-            if (isTyping)
-                await AddTypingReactionAsync(messageId, ct).ConfigureAwait(false);
-            else
-                await RemoveTypingReactionAsync(messageId, ct).ConfigureAwait(false);
+                var key = (appId, messageId);
+                if (isTyping)
+                {
+                    var cfg = GetEffectiveConfig();
+                    if (!cfg.Enabled || !cfg.TypingIndicator ||
+                        _typingReactionIds.ContainsKey(key) ||
+                        _typingReactionIds.Count >= MaxTrackedTypingReactions)
+                        return;
+                }
+                else if (!_typingReactionIds.ContainsKey(key))
+                {
+                    return;
+                }
+
+                // A canceled turn still needs the reaction ID if the POST has already started.
+                using var timeout = new CancellationTokenSource(TypingRequestTimeout);
+                var token = await GetTypingTenantTokenAsync(timeout.Token).ConfigureAwait(false);
+                if (isTyping)
+                {
+                    var reactionId = await AddTypingReactionAsync(messageId, token, timeout.Token).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(reactionId))
+                        _typingReactionIds.Add(key, reactionId);
+                }
+                else
+                {
+                    await RemoveTypingReactionAsync(key, token, timeout.Token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _typingGate.Release();
+            }
         }
         catch (Exception ex)
         {
@@ -1183,65 +1227,68 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         }
     }
 
-    private async Task AddTypingReactionAsync(string messageId, CancellationToken ct)
+    private async Task<string> GetTypingTenantTokenAsync(CancellationToken ct)
+    {
+        if (_typingTenantToken is not null && DateTimeOffset.UtcNow < _typingTenantTokenExpiry)
+            return _typingTenantToken;
+
+        if (string.IsNullOrWhiteSpace(_appId) || string.IsNullOrWhiteSpace(_appSecret))
+            throw new InvalidOperationException("Feishu credentials are not configured.");
+
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{FeishuBase}/auth/v3/tenant_access_token/internal")
+        {
+            Content = new StringContent(
+                $"{{\"app_id\":{JsonEscapeString(_appId)},\"app_secret\":{JsonEscapeString(_appSecret)}}}",
+                Encoding.UTF8,
+                "application/json")
+        };
+        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        var root = doc.RootElement;
+        if (root.GetProperty("code").GetInt32() != 0 ||
+            root.GetProperty("tenant_access_token").GetString() is not { Length: > 0 } token)
+            throw new InvalidOperationException("Feishu did not issue a tenant access token.");
+
+        _typingTenantTokenExpiry = DateTimeOffset.UtcNow.AddSeconds(Math.Max(0, root.GetProperty("expire").GetInt32() - 60));
+        _typingTenantToken = token;
+        return token;
+    }
+
+    private async Task<string?> AddTypingReactionAsync(string messageId, string token, CancellationToken ct)
     {
         using var req = new HttpRequestMessage(
             HttpMethod.Post,
             $"{FeishuBase}/im/v1/messages/{Uri.EscapeDataString(messageId)}/reactions");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _appAccessToken);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         req.Content = new StringContent(
             "{\"reaction_type\":{\"emoji_type\":\"Typing\"}}",
             Encoding.UTF8,
             "application/json");
 
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            _logger.LogDebug(
-                "Feishu typing reaction create HTTP {Status}: {Body}",
-                (int)resp.StatusCode,
-                body);
-            return;
-        }
-
-        using var doc = JsonDocument.Parse(body);
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
         var root = doc.RootElement;
-        if (root.TryGetProperty("code", out var code) && code.GetInt32() != 0)
-        {
-            _logger.LogDebug("Feishu typing reaction create code={Code}: {Body}", code.GetInt32(), body);
-            return;
-        }
-
-        if (root.TryGetProperty("data", out var data) &&
-            data.TryGetProperty("reaction_id", out var reactionIdEl))
-        {
-            var reactionId = reactionIdEl.GetString();
-            if (!string.IsNullOrWhiteSpace(reactionId))
-                _typingReactionIds[messageId] = reactionId;
-        }
+        if (root.GetProperty("code").GetInt32() != 0)
+            throw new InvalidOperationException("Feishu did not create the typing reaction.");
+        return root.GetProperty("data").GetProperty("reaction_id").GetString();
     }
 
-    private async Task RemoveTypingReactionAsync(string messageId, CancellationToken ct)
+    private async Task RemoveTypingReactionAsync(
+        (string AppId, string MessageId) key,
+        string token,
+        CancellationToken ct)
     {
-        if (!_typingReactionIds.TryRemove(messageId, out var reactionId) ||
-            string.IsNullOrWhiteSpace(reactionId))
-            return;
-
+        var reactionId = _typingReactionIds[key];
         using var req = new HttpRequestMessage(
             HttpMethod.Delete,
-            $"{FeishuBase}/im/v1/messages/{Uri.EscapeDataString(messageId)}/reactions/{Uri.EscapeDataString(reactionId)}");
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _appAccessToken);
+            $"{FeishuBase}/im/v1/messages/{Uri.EscapeDataString(key.MessageId)}/reactions/{Uri.EscapeDataString(reactionId)}");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
 
         using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-        {
-            var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            _logger.LogDebug(
-                "Feishu typing reaction delete HTTP {Status}: {Body}",
-                (int)resp.StatusCode,
-                body);
-        }
+        await ChannelDeliveryHttp.RequireZeroCodeAsync(resp, "code", ct).ConfigureAwait(false);
+        _typingReactionIds.Remove(key);
     }
 
     /// <summary>
@@ -1249,27 +1296,32 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     /// </summary>
     private async Task ClearTypingReactionsAsync(CancellationToken ct)
     {
-        if (_typingReactionIds.IsEmpty)
+        var keys = _typingReactionIds.Keys.Where(key => key.AppId == _appId).ToArray();
+        if (keys.Length == 0)
             return;
 
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-            var token = timeoutCts.Token;
-
-            await RefreshAppTokenAsync(token).ConfigureAwait(false);
-
-            foreach (var messageId in _typingReactionIds.Keys.ToArray())
-                await RemoveTypingReactionAsync(messageId, token).ConfigureAwait(false);
+            timeoutCts.CancelAfter(TypingRequestTimeout);
+            var cleanupCt = timeoutCts.Token;
+            var token = await GetTypingTenantTokenAsync(cleanupCt).ConfigureAwait(false);
+            foreach (var key in keys)
+            {
+                cleanupCt.ThrowIfCancellationRequested();
+                try
+                {
+                    await RemoveTypingReactionAsync(key, token, cleanupCt).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (!cleanupCt.IsCancellationRequested)
+                {
+                    _logger.LogDebug(ex, "Feishu typing reaction cleanup failed for message {MessageId}.", key.MessageId);
+                }
+            }
         }
         catch (Exception ex)
         {
             _logger.LogDebug(ex, "Feishu clear typing reactions best-effort failed.");
-        }
-        finally
-        {
-            _typingReactionIds.Clear();
         }
     }
 
@@ -1805,7 +1857,16 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     public async ValueTask DisposeAsync()
     {
         // Clear orphan Typing icons while the HTTP client / token are still usable.
-        await ClearTypingReactionsAsync(CancellationToken.None).ConfigureAwait(false);
+        await _typingGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            _typingDisposed = true;
+            await ClearTypingReactionsAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+        finally
+        {
+            _typingGate.Release();
+        }
 
         _dedup.Dispose();
 

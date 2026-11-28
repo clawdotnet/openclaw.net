@@ -144,6 +144,10 @@ public sealed class BridgedChannelAdapter : IBridgedChannelControl, IRestartable
     /// <summary>
     /// Sends a typing indicator through the bridge channel.
     /// </summary>
+    public ValueTask SendTypingAsync(string recipientId, bool isTyping, string? accountId, CancellationToken ct)
+        => SendTypingAsync(recipientId, isTyping, accountId, messageId: null, ct);
+
+    /// <inheritdoc />
     public async ValueTask SendTypingAsync(
         string recipientId,
         bool isTyping,

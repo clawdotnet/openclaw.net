@@ -931,7 +931,7 @@ async function handleRequest(req) {
       const ch = registeredChannels.get(channelId);
       if (!ch) throw new Error(`Unknown channel: ${channelId}`);
       if (typeof ch.typing === "function") {
-        await ch.typing({ channelId, recipientId, accountId, isTyping, messageId });
+        await ch.typing({ channelId, recipientId, accountId, isTyping, ...(messageId == null ? {} : { messageId }) });
       }
       return { ok: true };
     }
