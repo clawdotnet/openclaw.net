@@ -144,7 +144,16 @@ public sealed class BridgedChannelAdapter : IBridgedChannelControl, IRestartable
     /// <summary>
     /// Sends a typing indicator through the bridge channel.
     /// </summary>
-    public async ValueTask SendTypingAsync(string recipientId, bool isTyping, string? accountId, CancellationToken ct)
+    public ValueTask SendTypingAsync(string recipientId, bool isTyping, string? accountId, CancellationToken ct)
+        => SendTypingAsync(recipientId, isTyping, accountId, messageId: null, ct);
+
+    /// <inheritdoc />
+    public async ValueTask SendTypingAsync(
+        string recipientId,
+        bool isTyping,
+        string? accountId,
+        string? messageId,
+        CancellationToken ct)
     {
         try
         {
@@ -156,6 +165,7 @@ public sealed class BridgedChannelAdapter : IBridgedChannelControl, IRestartable
                     RecipientId = recipientId,
                     AccountId = accountId,
                     IsTyping = isTyping,
+                    MessageId = messageId,
                 },
                 CoreJsonContext.Default.BridgeChannelTypingRequest,
                 ct);

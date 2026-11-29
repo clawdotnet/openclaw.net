@@ -1412,6 +1412,13 @@ public sealed class PluginBridgeIntegrationTests : IDisposable
         Assert.Equal("acc-1", typingPayload.GetProperty("accountId").GetString());
         Assert.Equal("group-1@wa", typingPayload.GetProperty("recipientId").GetString());
         Assert.True(typingPayload.GetProperty("isTyping").GetBoolean());
+        Assert.False(typingPayload.TryGetProperty("messageId", out _));
+
+        File.Delete(typingPath);
+        await adapter.SendTypingAsync("group-1@wa", false, "acc-1", "msg-1", TestContext.Current.CancellationToken);
+        using var messageTypingPayload = JsonDocument.Parse(await WaitForFileTextAsync(typingPath, TimeSpan.FromSeconds(5)));
+        Assert.Equal("msg-1", messageTypingPayload.RootElement.GetProperty("messageId").GetString());
+        Assert.False(messageTypingPayload.RootElement.GetProperty("isTyping").GetBoolean());
 
         var receiptPayload = JsonDocument.Parse(await WaitForFileTextAsync(receiptPath, TimeSpan.FromSeconds(5))).RootElement;
         Assert.Equal("acc-1", receiptPayload.GetProperty("accountId").GetString());
