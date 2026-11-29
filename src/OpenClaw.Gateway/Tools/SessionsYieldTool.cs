@@ -13,13 +13,11 @@ internal sealed class SessionsYieldTool : IToolWithContext
 {
     private readonly SessionManager _sessions;
     private readonly MessagePipeline _pipeline;
-    private readonly IMemoryStore _store;
 
-    public SessionsYieldTool(SessionManager sessions, MessagePipeline pipeline, IMemoryStore store)
+    public SessionsYieldTool(SessionManager sessions, MessagePipeline pipeline)
     {
         _sessions = sessions;
         _pipeline = pipeline;
-        _store = store;
     }
 
     public string Name => "sessions_yield";
@@ -52,64 +50,40 @@ internal sealed class SessionsYieldTool : IToolWithContext
             timeoutSeconds = Math.Clamp(ts.GetInt32(), 5, 300);
 
         // Verify target session exists
+        var caller = SessionWriteCaller.ForTool(context.Session);
         var target = _sessions.TryGetActiveById(sessionId);
         if (target is null)
             return $"Error: Session '{sessionId}' not found or not active.";
+        if (!caller.CanWrite(target)) return SessionAccess.DeniedMessage;
 
-        // Record the target's current turn count to detect new responses
-        var turnCountBefore = target.History.Count;
-
-        // Send message to target session
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+        var reply = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var inbound = new InboundMessage
         {
             ChannelId = target.ChannelId,
             SenderId = "system",
             SessionId = sessionId,
             Text = message,
+            MessageId = Guid.NewGuid().ToString("N"),
+            TurnReply = reply,
+            RequestCancellation = timeout.Token,
             IsSystem = true,
+            CrossSessionCaller = caller,
+            AuthenticatedUserId = caller.AccountId,
+            AuthenticatedUserIsAdmin = caller.IsAdmin,
         };
-
-        await _pipeline.InboundWriter.WriteAsync(inbound, ct);
-
-        // Poll for a new assistant turn on the target session
-        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
         try
         {
-            var pollDelay = 500;
-            var storeFallbackDone = false;
-            while (!timeoutCts.Token.IsCancellationRequested)
-            {
-                await Task.Delay(pollDelay, timeoutCts.Token);
-                pollDelay = Math.Min(pollDelay + 250, 2000); // backoff to 2s max
-
-                // Check active sessions first (O(n) but avoids disk I/O)
-                var updated = _sessions.TryGetActiveById(sessionId);
-
-                // Only try store once if session was evicted from active cache
-                if (updated is null && !storeFallbackDone)
-                {
-                    updated = await _store.GetSessionAsync(sessionId, timeoutCts.Token);
-                    storeFallbackDone = true;
-                }
-
-                if (updated is not null && updated.History.Count > turnCountBefore)
-                {
-                    for (var i = updated.History.Count - 1; i >= turnCountBefore; i--)
-                    {
-                        if (string.Equals(updated.History[i].Role, "assistant", StringComparison.Ordinal))
-                            return $"[Session {sessionId} responded]:\n{updated.History[i].Content}";
-                    }
-                }
-            }
+            await _pipeline.InboundWriter.WriteAsync(inbound, timeout.Token);
+            var response = await reply.Task.WaitAsync(timeout.Token);
+            return $"[Session {sessionId} responded]:\n{response}";
         }
-        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && timeout.IsCancellationRequested)
         {
-            // Timeout — not cancellation of parent
+            return $"Timeout: Session '{sessionId}' did not respond within {timeoutSeconds} seconds.";
         }
-
-        return $"Timeout: Session '{sessionId}' did not respond within {timeoutSeconds} seconds.";
     }
 
     private static string? GetString(JsonElement root, string property)

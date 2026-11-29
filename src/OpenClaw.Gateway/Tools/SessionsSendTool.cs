@@ -41,9 +41,11 @@ internal sealed class SessionsSendTool : IToolWithContext
         if (string.IsNullOrWhiteSpace(message))
             return "Error: 'message' is required.";
 
+        var caller = SessionWriteCaller.ForTool(context.Session);
         var target = _sessions.TryGetActiveById(sessionId);
         if (target is null)
             return $"Error: Session '{sessionId}' not found or not active.";
+        if (!caller.CanWrite(target)) return SessionAccess.DeniedMessage;
 
         var inbound = new InboundMessage
         {
@@ -52,6 +54,9 @@ internal sealed class SessionsSendTool : IToolWithContext
             SessionId = sessionId,
             Text = message,
             IsSystem = true,
+            CrossSessionCaller = caller,
+            AuthenticatedUserId = caller.AccountId,
+            AuthenticatedUserIsAdmin = caller.IsAdmin,
         };
 
         await _pipeline.InboundWriter.WriteAsync(inbound, ct);

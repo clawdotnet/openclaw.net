@@ -83,16 +83,17 @@ internal static class AppsEndpoints
                 ? $"apps-{Guid.NewGuid():N}"
                 : requestedSessionId!;
             var caller = EndpointHelpers.ResolveCaller(ctx, startup);
-            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "apps", sessionId, ct, caller.AccountId);
+            await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionId, ct);
+            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "apps", sessionId, ct, caller.AccountId, sessionLockHeld: true);
 
             // One turn at a time per session, as on the other surfaces: a second request waits for the first to finish.
-            await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(session.Id, ct);
             if (!SessionAccess.CanWrite(session, caller.AccountId, caller.IsAdmin))
             {
                 await EndpointHelpers.WriteForbiddenAsync(ctx, SessionAccess.DeniedMessage);
                 return;
             }
 
+            using var callerScope = new SessionWriteCaller(caller.AccountId, caller.IsAdmin).Enter();
             session.AuthenticatedUserId = caller.AccountId;
 
             await SendAsync(ctx, new JsonObject { ["type"] = "session", ["sessionId"] = sessionId }, ct);

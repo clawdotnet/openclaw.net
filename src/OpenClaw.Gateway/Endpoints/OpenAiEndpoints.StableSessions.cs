@@ -26,27 +26,12 @@ internal static partial class OpenAiEndpoints
         SessionManager sessionManager,
         Session session,
         bool isStableSession,
-        bool persistStableSession,
-        IAsyncDisposable? stableSessionLock)
+        bool persistStableSession)
     {
-        try
-        {
-            if (!isStableSession)
-            {
-                sessionManager.RemoveActive(session.Id);
-                return;
-            }
-
-            if (persistStableSession)
-                await PersistStableSessionAsync(sessionManager, session, sessionLockHeld: stableSessionLock is not null);
-            else if (stableSessionLock is null && session.StableSessionBinding is null && session.History.Count == 0)
-                sessionManager.RemoveActive(session.Id);
-        }
-        finally
-        {
-            if (stableSessionLock is not null)
-                await stableSessionLock.DisposeAsync();
-        }
+        if (!isStableSession)
+            sessionManager.RemoveActive(session.Id);
+        else if (persistStableSession)
+            await PersistStableSessionAsync(sessionManager, session, sessionLockHeld: true);
     }
 
     private static bool TryGetOptionalStableSessionId(HttpContext ctx, out string? stableSessionId, out string? error)

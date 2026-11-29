@@ -29,17 +29,20 @@ internal sealed class GatewayOutboundDeliveryWorker
                         if (!channelAdapters.TryGetValue(outbound.ChannelId, out var adapter))
                         {
                             logger.LogWarning("Unknown channel {ChannelId} for outbound message to {RecipientId}", outbound.ChannelId, outbound.RecipientId);
+                            outbound.DeliveryReceipt?.TrySetResult(null);
                             continue;
                         }
 
+                        DateTimeOffset? deliveredAt = null;
                         try
                         {
-                            if (await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping) &&
-                                heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
+                            if (await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping))
+                                deliveredAt = DateTimeOffset.UtcNow;
+                            if (deliveredAt.HasValue && heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
                             {
                                 try
                                 {
-                                    heartbeatService.RecordDeliverySucceeded(outbound.SessionId);
+                                    heartbeatService.RecordDeliverySucceeded(outbound.SessionId, outbound.AutomationRunId);
                                 }
                                 catch (Exception ex) when (ex is not OperationCanceledException)
                                 {
@@ -51,6 +54,10 @@ internal sealed class GatewayOutboundDeliveryWorker
                         catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
                         {
                             return;
+                        }
+                        finally
+                        {
+                            outbound.DeliveryReceipt?.TrySetResult(deliveredAt);
                         }
                     }
                 }

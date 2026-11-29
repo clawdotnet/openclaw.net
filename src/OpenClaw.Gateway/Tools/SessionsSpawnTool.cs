@@ -38,9 +38,15 @@ internal sealed class SessionsSpawnTool : IToolWithContext
             return "Error: 'prompt' is required.";
 
         var channelId = GetString(root, "channel_id") ?? "agent";
-        var sessionId = GetString(root, "session_id") ?? $"spawn_{Guid.NewGuid():N}"[..20];
+        var requestedId = GetString(root, "session_id");
+        var sessionId = requestedId ?? $"spawn_{Guid.NewGuid():N}"[..20];
 
-        var session = await _sessions.GetOrCreateByIdAsync(sessionId, channelId, "system", ct);
+        var caller = SessionWriteCaller.ForTool(context.Session);
+        if (requestedId is not null && await _sessions.LoadAsync(requestedId, ct) is { } existing && !caller.CanWrite(existing))
+            return SessionAccess.DeniedMessage;
+
+        var session = await _sessions.GetOrCreateByIdAsync(sessionId, channelId, "system", ct, caller.AccountId);
+        if (!caller.CanWrite(session)) return SessionAccess.DeniedMessage;
 
         var inbound = new InboundMessage
         {
@@ -49,6 +55,9 @@ internal sealed class SessionsSpawnTool : IToolWithContext
             SessionId = session.Id,
             Text = prompt,
             IsSystem = true,
+            CrossSessionCaller = caller,
+            AuthenticatedUserId = caller.AccountId,
+            AuthenticatedUserIsAdmin = caller.IsAdmin,
         };
 
         await _pipeline.InboundWriter.WriteAsync(inbound, ct);

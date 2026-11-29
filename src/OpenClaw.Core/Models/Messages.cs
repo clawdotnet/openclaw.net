@@ -13,6 +13,8 @@ public sealed record InboundMessage
     public string? SessionId { get; init; }
     public string? CronJobName { get; init; }
     public string? AutomationRunId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateTimeOffset? ScheduledDispatchAt { get; init; }
     public string? AutomationTriggerSource { get; init; }
     public string? Type { get; init; }
     public required string Text { get; init; }
@@ -36,6 +38,13 @@ public sealed record InboundMessage
     public CancellationToken RequestCancellation { get; init; } = CancellationToken.None;
     [System.Text.Json.Serialization.JsonIgnore]
     public McpCallerCredentialContext? McpCallerCredentialContext { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Sessions.SessionWriteCaller? CrossSessionCaller { get; init; }
+
+    // Each yield request owns its reply, even when other turns use the same session.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TaskCompletionSource<string>? TurnReply { get; init; }
 
     // Group chat fields
     public bool IsGroup { get; init; }
@@ -92,6 +101,8 @@ public sealed record OutboundMessage
     public string? SessionId { get; init; }
     public string? CronJobName { get; init; }
     public string? AutomationRunId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore]
+    public TaskCompletionSource<DateTimeOffset?>? DeliveryReceipt { get; init; }
     public string? Subject { get; init; }
     public string? ReplyToMessageId { get; init; }
 

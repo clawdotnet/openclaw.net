@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.AI;
@@ -69,6 +70,15 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
                   updated_at INTEGER NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS session_search_state (
+                  session_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+                  turns INTEGER NOT NULL, prefix_bytes INTEGER NOT NULL, digest BLOB NOT NULL
+                );
+
+                CREATE TRIGGER IF NOT EXISTS sessions_delete_search_state AFTER DELETE ON sessions BEGIN
+                  DELETE FROM session_search_state WHERE session_id = old.id;
+                END;
+
                 CREATE TABLE IF NOT EXISTS notes (
                   key TEXT PRIMARY KEY,
                   content TEXT NOT NULL,
@@ -89,46 +99,18 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             cmd.ExecuteNonQuery();
         }
 
-        if (_enableFtsRequested)
+        using var indexCheck = conn.CreateCommand();
+        indexCheck.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'notes_fts');";
+        if (_enableFtsRequested || (long)indexCheck.ExecuteScalar()! != 0)
         {
             try
             {
-                using var cmd = conn.CreateCommand();
-                cmd.CommandText = """
-                    CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(key, content);
-                    CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(session_id, channel_id, sender_id, role, content, timestamp UNINDEXED);
-
-                    CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
-                      INSERT INTO notes_fts(key, content) VALUES (new.key, new.content);
-                    END;
-
-                    CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
-                      INSERT INTO notes_fts(notes_fts, key, content) VALUES ('delete', old.key, old.content);
-                    END;
-
-                    CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
-                      INSERT INTO notes_fts(notes_fts, key, content) VALUES ('delete', old.key, old.content);
-                      INSERT INTO notes_fts(key, content) VALUES (new.key, new.content);
-                    END;
-                    """;
-                cmd.ExecuteNonQuery();
-
-                // Best-effort backfill for existing notes (idempotent enough for local-first)
-                using var backfill = conn.CreateCommand();
-                backfill.CommandText = """
-                    INSERT INTO notes_fts(key, content)
-                    SELECT key, content FROM notes
-                    WHERE key NOT IN (SELECT key FROM notes_fts);
-                    """;
-                backfill.ExecuteNonQuery();
-
-                BackfillSessionSearchIndex(conn);
-
-                _ftsEnabled = true;
+                InitializeSearchIndex(conn);
+                _ftsEnabled = _enableFtsRequested;
             }
-            catch
+            catch (SqliteException ex) when (ex.Message.Contains("no such module: fts5", StringComparison.OrdinalIgnoreCase))
             {
-                _ftsEnabled = false;
+                _logger?.LogWarning("SQLite full-text search is unavailable. Using transcript search.");
             }
         }
 
@@ -145,6 +127,71 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
                 // Column already exists — safe to ignore
             }
         }
+    }
+
+    private void InitializeSearchIndex(SqliteConnection conn)
+    {
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = """
+            CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(key, content);
+            CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(session_id, channel_id, sender_id, role, content, timestamp UNINDEXED);
+            """;
+        cmd.ExecuteNonQuery();
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'notes_au_v2');";
+        if ((long)cmd.ExecuteScalar()! == 0)
+        {
+            // Older triggers used the FTS5 external-content delete command on a regular table.
+            cmd.CommandText = """
+                DROP TRIGGER IF EXISTS notes_ai;
+                DROP TRIGGER IF EXISTS notes_ad;
+                DROP TRIGGER IF EXISTS notes_au;
+                DELETE FROM notes_fts;
+                INSERT INTO notes_fts(rowid, key, content) SELECT rowid, key, content FROM notes;
+                CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+                  INSERT INTO notes_fts(rowid, key, content) VALUES(new.rowid, new.key, new.content);
+                END;
+                CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+                  DELETE FROM notes_fts WHERE rowid = old.rowid;
+                END;
+                CREATE TRIGGER notes_au_v2 AFTER UPDATE OF key, content ON notes
+                WHEN new.key <> old.key OR new.content <> old.content BEGIN
+                  DELETE FROM notes_fts WHERE rowid = old.rowid;
+                  INSERT INTO notes_fts(rowid, key, content) VALUES(new.rowid, new.key, new.content);
+                END;
+                """;
+            cmd.ExecuteNonQuery();
+        }
+
+        cmd.CommandText = """
+            CREATE TRIGGER IF NOT EXISTS sessions_delete_search_rows AFTER DELETE ON sessions BEGIN
+              DELETE FROM session_turns_fts WHERE session_id = old.id;
+            END;
+            """;
+        cmd.ExecuteNonQuery();
+        if (_enableFtsRequested)
+        {
+            // Sessions saved with FTS disabled (and pre-migration rows) have no index checkpoint.
+            cmd.CommandText = "SELECT json FROM sessions WHERE json_valid(json) AND id NOT IN (SELECT session_id FROM session_search_state);";
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                Session? session;
+                try
+                {
+                    session = JsonSerializer.Deserialize(reader.GetString(0), CoreJsonContext.Default.Session);
+                }
+                catch (JsonException ex)
+                {
+                    _logger?.LogWarning(ex, "Skipping unreadable session during search index migration.");
+                    continue;
+                }
+                if (session is not null)
+                    SyncSessionSearchIndex(conn, tx, session);
+            }
+        }
+        tx.Commit();
     }
 
     public async IAsyncEnumerable<Session> ReadSnapshotsAsync(DateTimeOffset? since,
@@ -208,7 +255,9 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         await using var conn = new SqliteConnection(ConnectionString);
         await conn.OpenAsync(ct);
 
+        using var tx = conn.BeginTransaction();
         await using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
         cmd.CommandText = """
             INSERT INTO sessions(id, json, updated_at)
             VALUES($id, $json, $updated_at)
@@ -221,7 +270,16 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         cmd.Parameters.AddWithValue("$updated_at", updatedAt);
 
         await cmd.ExecuteNonQueryAsync(ct);
-        await SyncSessionSearchIndexAsync(conn, persistedSession, ct);
+        if (_ftsEnabled)
+        {
+            SyncSessionSearchIndex(conn, tx, persistedSession);
+        }
+        else
+        {
+            cmd.CommandText = "DELETE FROM session_search_state WHERE session_id = $id;";
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+        tx.Commit();
     }
 
     public ValueTask<IReadOnlyList<Session>> ListBackgroundRunnableSessionsAsync(int limit, CancellationToken ct)
@@ -297,11 +355,7 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         await using var conn = new SqliteConnection(ConnectionString);
         await conn.OpenAsync(ct);
 
-        await using var tx = await conn.BeginTransactionAsync(ct);
-        var ids = new[] { sessionId };
-        await DeleteSessionSearchRowsAsync(conn, ids, ct);
-        await DeleteSessionsByIdAsync(conn, ids, ct);
-        await tx.CommitAsync(ct);
+        await DeleteSessionsByIdAsync(conn, [sessionId], ct);
     }
 
     public async ValueTask<string?> LoadNoteAsync(string key, CancellationToken ct)
@@ -915,8 +969,6 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
 
         if (pendingDeletes.Count > 0)
         {
-            if (_ftsEnabled)
-                await DeleteSessionSearchRowsAsync(conn, pendingDeletes, ct);
             result.DeletedSessions += await DeleteSessionsByIdAsync(conn, pendingDeletes, ct);
         }
 
@@ -1017,22 +1069,6 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             result.DeletedBranches += await DeleteBranchesByIdAsync(conn, pendingDeletes, ct);
 
         return remaining;
-    }
-
-    private async ValueTask DeleteSessionSearchRowsAsync(
-        SqliteConnection conn,
-        IReadOnlyList<string> sessionIds,
-        CancellationToken ct)
-    {
-        if (!_ftsEnabled || sessionIds.Count == 0)
-            return;
-
-        await DeleteByIdInBatchesAsync(conn, sessionIds, ct, static (cmd, sessionId) =>
-        {
-            cmd.CommandText = "DELETE FROM session_turns_fts WHERE session_id = $id;";
-            cmd.Parameters.Clear();
-            cmd.Parameters.AddWithValue("$id", sessionId);
-        });
     }
 
     private static async ValueTask<int> DeleteSessionsByIdAsync(
@@ -1365,49 +1401,50 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             };
         }
 
-        var fallback = await ListSessionsAsync(1, 200, new SessionListQuery
+        var limit = Math.Clamp(query.Limit, 1, 200);
+        var best = new PriorityQueue<SessionSearchHit, (float Score, long Time, long Order)>();
+        long sequence = 0;
+        await foreach (var session in ReadSnapshotsAsync(null, ct))
         {
-            ChannelId = query.ChannelId,
-            SenderId = query.SenderId,
-            FromUtc = query.FromUtc,
-            ToUtc = query.ToUtc
-        }, ct);
-
-        var itemsFallback = new List<SessionSearchHit>();
-        foreach (var summary in fallback.Items)
-        {
-            var session = await GetSessionAsync(summary.Id, ct);
-            if (session is null)
+            if ((!string.IsNullOrWhiteSpace(query.ChannelId) && !string.Equals(query.ChannelId, session.ChannelId, StringComparison.OrdinalIgnoreCase))
+                || (!string.IsNullOrWhiteSpace(query.SenderId) && !string.Equals(query.SenderId, session.SenderId, StringComparison.OrdinalIgnoreCase)))
                 continue;
 
             foreach (var turn in session.History)
             {
-                if (string.IsNullOrWhiteSpace(turn.Content))
+                ct.ThrowIfCancellationRequested();
+                if (turn.Timestamp < query.FromUtc || turn.Timestamp > query.ToUtc)
                     continue;
 
-                var index = turn.Content.IndexOf(query.Text, StringComparison.OrdinalIgnoreCase);
-                if (index < 0)
-                    continue;
-
-                itemsFallback.Add(new SessionSearchHit
-                {
-                    SessionId = session.Id,
-                    ChannelId = session.ChannelId,
-                    SenderId = session.SenderId,
-                    Role = turn.Role,
-                    Timestamp = turn.Timestamp,
-                    Snippet = BuildSnippet(turn.Content, index, query.SnippetLength),
-                    Score = 1f + Math.Max(0, 100 - index) / 100f
-                });
+                AddMatch(session, turn.Role, turn.Timestamp, turn.Content);
+                if (turn.ToolCalls is null) continue;
+                foreach (var call in turn.ToolCalls)
+                    AddMatch(session, "tool", turn.Timestamp, string.IsNullOrWhiteSpace(call.Result) ? call.Arguments : call.Result);
             }
+        }
+
+        void AddMatch(Session session, string role, DateTimeOffset timestamp, string? content)
+        {
+            if (string.IsNullOrWhiteSpace(content)) return;
+            var index = content.IndexOf(query.Text, StringComparison.OrdinalIgnoreCase);
+            if (index < 0) return;
+            var score = 1f + Math.Max(0, 100 - index) / 100f;
+            var priority = (score, timestamp.UtcTicks, -sequence++);
+            if (best.Count == limit && best.TryPeek(out _, out var lowest) && priority.CompareTo(lowest) <= 0)
+                return;
+            if (best.Count == limit) best.Dequeue();
+            best.Enqueue(new SessionSearchHit
+            {
+                SessionId = session.Id, ChannelId = session.ChannelId, SenderId = session.SenderId,
+                Role = role, Timestamp = timestamp, Snippet = BuildSnippet(content, index, query.SnippetLength), Score = score
+            }, priority);
         }
 
         return new SessionSearchResult
         {
             Query = query,
-            Items = itemsFallback
-                .OrderByDescending(static item => item.Score)
-                .Take(Math.Clamp(query.Limit, 1, 200))
+            Items = best.UnorderedItems.OrderByDescending(static item => item.Priority)
+                .Select(static item => item.Element)
                 .ToArray()
         };
     }
@@ -1425,40 +1462,41 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         return snippet;
     }
 
-    private static void BackfillSessionSearchIndex(SqliteConnection conn)
+    private static void SyncSessionSearchIndex(SqliteConnection conn, SqliteTransaction tx, Session session)
     {
-        using var select = conn.CreateCommand();
-        select.CommandText = "SELECT json FROM sessions;";
-        using var reader = select.ExecuteReader();
-        while (reader.Read())
+        // Exclude the closing bracket so a previously indexed array is a prefix after an append.
+        var history = JsonSerializer.SerializeToUtf8Bytes(session.History, CoreJsonContext.Default.ListChatTurn);
+        var prefixLength = history.Length - 1;
+        var start = 0;
+        var rebuild = true;
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$id", session.Id);
+        cmd.CommandText = "SELECT channel_id, sender_id, turns, prefix_bytes, digest FROM session_search_state WHERE session_id = $id;";
+        using (var reader = cmd.ExecuteReader())
         {
-            var session = JsonSerializer.Deserialize(reader.GetString(0), CoreJsonContext.Default.Session);
-            if (session is not null)
-                SyncSessionSearchIndex(conn, session);
-        }
-    }
-
-    private async Task SyncSessionSearchIndexAsync(SqliteConnection conn, Session session, CancellationToken ct)
-    {
-        if (_ftsEnabled)
-            SyncSessionSearchIndex(conn, session);
-
-        await Task.CompletedTask;
-    }
-
-    private static void SyncSessionSearchIndex(SqliteConnection conn, Session session)
-    {
-        using var tx = conn.BeginTransaction();
-        using (var delete = conn.CreateCommand())
-        {
-            delete.Transaction = tx;
-            delete.CommandText = "DELETE FROM session_turns_fts WHERE session_id = $id;";
-            delete.Parameters.AddWithValue("$id", session.Id);
-            delete.ExecuteNonQuery();
+            if (reader.Read() && reader.GetString(0) == session.ChannelId && reader.GetString(1) == session.SenderId)
+            {
+                var count = reader.GetInt32(2);
+                var length = reader.GetInt32(3);
+                if (count <= session.History.Count && length <= prefixLength &&
+                    SHA256.HashData(history.AsSpan(0, length)).AsSpan().SequenceEqual((byte[])reader[4]))
+                {
+                    if (count == session.History.Count && length == prefixLength) return;
+                    start = count;
+                    rebuild = false;
+                }
+            }
         }
 
-        foreach (var turn in session.History)
+        if (rebuild)
         {
+            cmd.CommandText = "DELETE FROM session_turns_fts WHERE session_id = $id;";
+            cmd.ExecuteNonQuery();
+        }
+        for (var i = start; i < session.History.Count; i++)
+        {
+            var turn = session.History[i];
             InsertSessionTurn(conn, tx, session, turn.Role, turn.Content, turn.Timestamp);
             if (turn.ToolCalls is null)
                 continue;
@@ -1473,7 +1511,16 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             }
         }
 
-        tx.Commit();
+        cmd.CommandText = """
+            INSERT OR REPLACE INTO session_search_state(session_id, channel_id, sender_id, turns, prefix_bytes, digest)
+            VALUES($id, $channel, $sender, $turns, $length, $digest);
+            """;
+        cmd.Parameters.AddWithValue("$channel", session.ChannelId);
+        cmd.Parameters.AddWithValue("$sender", session.SenderId);
+        cmd.Parameters.AddWithValue("$turns", session.History.Count);
+        cmd.Parameters.AddWithValue("$length", prefixLength);
+        cmd.Parameters.AddWithValue("$digest", SHA256.HashData(history.AsSpan(0, prefixLength)));
+        cmd.ExecuteNonQuery();
     }
 
     private static void InsertSessionTurn(SqliteConnection conn, SqliteTransaction tx, Session session, string role, string? content, DateTimeOffset timestamp)

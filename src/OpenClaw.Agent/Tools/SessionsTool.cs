@@ -105,9 +105,15 @@ public sealed class SessionsTool : ITool
         var targetContext = await _sessionManager.LoadAsync(targetSessionId, ct);
         if (targetContext is null) return $"Error: Target session '{targetSessionId}' does not exist.";
 
+        var caller = SessionWriteCaller.ForTool(ToolSessionContextScope.Current);
+        if (!caller.CanWrite(targetContext)) return SessionAccess.DeniedMessage;
+
         var msg = new InboundMessage
         {
             SessionId = targetContext.Id,
+            CrossSessionCaller = caller,
+            AuthenticatedUserId = caller.AccountId,
+            AuthenticatedUserIsAdmin = caller.IsAdmin,
             ChannelId = targetContext.ChannelId,
             SenderId = targetContext.SenderId,
             Text = message

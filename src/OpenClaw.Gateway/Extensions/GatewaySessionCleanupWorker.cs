@@ -18,7 +18,7 @@ internal sealed class GatewaySessionCleanupWorker
             {
                 try
                 {
-                    var evicted = sessionManager.SweepExpiredActiveSessions();
+                    var evicted = await sessionManager.SweepExpiredActiveSessionsAsync(lifetime.ApplicationStopping);
                     if (evicted > 0)
                         logger.LogDebug("Proactive active-session sweep evicted {Count} expired sessions", evicted);
 

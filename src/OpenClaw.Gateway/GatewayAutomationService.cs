@@ -528,7 +528,7 @@ internal sealed class GatewayAutomationService
                 ChannelId = job.ChannelId,
                 RecipientId = job.RecipientId,
                 Subject = job.Subject,
-                AutomationId = job.AutomationId ?? GetLegacyAutomationId(job),
+                AutomationId = GetLegacyAutomationId(job),
                 AutomationTriggerSource = job.AutomationTriggerSource ?? AutomationRunTriggerSources.Schedule,
                 Timezone = job.Timezone
             }));
@@ -681,6 +681,9 @@ internal sealed class GatewayAutomationService
 
     private static string GetLegacyAutomationId(CronJobConfig job)
     {
+        if (!string.IsNullOrWhiteSpace(job.AutomationId))
+            return job.AutomationId;
+
         if (!string.IsNullOrWhiteSpace(job.Name))
             return $"legacy:{job.Name.Trim()}";
 

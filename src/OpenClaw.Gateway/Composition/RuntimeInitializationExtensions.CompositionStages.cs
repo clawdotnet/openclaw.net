@@ -60,6 +60,7 @@ internal static partial class RuntimeInitializationExtensions
             GeminiMultimodalService = app.Services.GetRequiredService<GeminiMultimodalService>(),
             TextToSpeechService = app.Services.GetRequiredService<TextToSpeechService>(),
             LiveSessionService = app.Services.GetRequiredService<LiveSessionService>(),
+            CronScheduler = app.Services.GetRequiredService<CronScheduler>(),
             CronJobSource = app.Services.GetRequiredService<ICronJobSource>(),
             ContractGovernance = app.Services.GetRequiredService<ContractGovernanceService>(),
             ToolSandbox = app.Services.GetService<IToolSandbox>(),
@@ -611,6 +612,7 @@ internal static partial class RuntimeInitializationExtensions
         public required GeminiMultimodalService GeminiMultimodalService { get; init; }
         public required TextToSpeechService TextToSpeechService { get; init; }
         public required LiveSessionService LiveSessionService { get; init; }
+        public required CronScheduler CronScheduler { get; init; }
         public required ICronJobSource CronJobSource { get; init; }
         public required ContractGovernanceService ContractGovernance { get; init; }
         public IToolSandbox? ToolSandbox { get; init; }

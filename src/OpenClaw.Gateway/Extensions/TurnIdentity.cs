@@ -13,7 +13,9 @@ internal static class TurnIdentity
     public static bool Apply(Session session, InboundMessage message)
     {
         string? identity;
-        if (!string.IsNullOrWhiteSpace(message.AuthenticatedUserId))
+        if (message.CrossSessionCaller is { } caller)
+            identity = caller.AccountId;
+        else if (!string.IsNullOrWhiteSpace(message.AuthenticatedUserId))
             identity = message.AuthenticatedUserId;
         else if (ActsOnSessionsBehalf(message))
             return false;

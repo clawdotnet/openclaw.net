@@ -109,42 +109,51 @@ public sealed class CronScheduler
         _runningJobs.TryRemove(jobName, out _);
     }
 
-    private async ValueTask EnqueueJobIfNotRunningAsync(CronJobConfig job, CancellationToken ct)
+    public void MarkScheduledDispatchCompleted(string jobId, DateTimeOffset dispatchedAt)
+        => _runningJobs.TryRemove(new KeyValuePair<string, DateTimeOffset>(jobId, dispatchedAt));
+
+    public ValueTask<InboundMessage?> RunNowAsync(CronJobConfig job, CancellationToken ct)
+        => EnqueueJobIfNotRunningAsync(job, ct, AutomationRunTriggerSources.Manual);
+
+    private async ValueTask<InboundMessage?> EnqueueJobIfNotRunningAsync(CronJobConfig job, CancellationToken ct, string? triggerSource = null)
     {
-        var jobName = string.IsNullOrWhiteSpace(job.Name) ? "unnamed" : job.Name;
+        var jobName = !string.IsNullOrWhiteSpace(job.AutomationId)
+            ? job.AutomationId
+            : string.IsNullOrWhiteSpace(job.Name) ? "unnamed" : job.Name;
         var now = DateTimeOffset.UtcNow;
         if (_runningJobs.TryGetValue(jobName, out var runningSince))
         {
             if ((now - runningSince) <= MaxRunningDuration)
             {
                 LogOverlap(jobName);
-                return;
+                return null;
             }
 
             _logger.LogWarning("Reaping stale running state for cron job '{JobName}' after {Duration}.", jobName, now - runningSince);
-            _runningJobs.TryRemove(jobName, out _);
+            MarkScheduledDispatchCompleted(jobName, runningSince);
         }
 
         if (!_runningJobs.TryAdd(jobName, now))
         {
             LogOverlap(jobName);
-            return;
+            return null;
         }
 
         try
         {
-            var queued = await EnqueueJobAsync(job, ct);
-            if (!queued)
-                _runningJobs.TryRemove(jobName, out _);
+            var queued = await EnqueueJobAsync(job, jobName, now, triggerSource, ct);
+            if (queued is null)
+                MarkScheduledDispatchCompleted(jobName, now);
+            return queued;
         }
         catch
         {
-            _runningJobs.TryRemove(jobName, out _);
+            MarkScheduledDispatchCompleted(jobName, now);
             throw;
         }
     }
 
-    private async ValueTask<bool> EnqueueJobAsync(CronJobConfig job, CancellationToken ct)
+    private async ValueTask<InboundMessage?> EnqueueJobAsync(CronJobConfig job, string jobId, DateTimeOffset dispatchedAt, string? triggerSource, CancellationToken ct)
     {
         var sessionId = string.IsNullOrWhiteSpace(job.SessionId)
             ? $"cron:{(string.IsNullOrWhiteSpace(job.Name) ? "system" : job.Name)}"
@@ -161,9 +170,9 @@ public sealed class CronScheduler
             msg = await _runDispatcher.PrepareDispatchAsync(new AutomationDispatchRequest
             {
                 AutomationId = job.AutomationId!,
-                TriggerSource = string.IsNullOrWhiteSpace(job.AutomationTriggerSource)
+                TriggerSource = triggerSource ?? (string.IsNullOrWhiteSpace(job.AutomationTriggerSource)
                     ? AutomationRunTriggerSources.Schedule
-                    : job.AutomationTriggerSource!,
+                    : job.AutomationTriggerSource!),
                 SessionId = sessionId!,
                 ChannelId = channelId,
                 SenderId = senderId!,
@@ -172,22 +181,23 @@ public sealed class CronScheduler
             }, ct);
 
             if (msg is null)
-                return false;
+                return null;
         }
 
         msg ??= new InboundMessage
         {
             IsSystem = true,
             SessionId = sessionId,
-            CronJobName = job.Name,
+            CronJobName = jobId,
             ChannelId = channelId,
             SenderId = senderId,
             Subject = job.Subject ?? (string.IsNullOrWhiteSpace(job.Name) ? null : $"OpenClaw Cron: {job.Name}"),
             Text = job.Prompt
         };
 
-        await _pipelineChannel.WriteAsync(msg, ct);
-        return true;
+        var dispatch = msg with { CronJobName = jobId, ScheduledDispatchAt = dispatchedAt };
+        await _pipelineChannel.WriteAsync(dispatch, ct);
+        return dispatch;
     }
 
     /// <summary>
@@ -247,7 +257,7 @@ public sealed class CronScheduler
             if ((nowUtc - kvp.Value) <= MaxRunningDuration)
                 continue;
 
-            if (_runningJobs.TryRemove(kvp.Key, out _))
+            if (_runningJobs.TryRemove(kvp))
             {
                 _logger.LogWarning(
                     "Removed stale running marker for cron job '{JobName}' after {Duration}.",

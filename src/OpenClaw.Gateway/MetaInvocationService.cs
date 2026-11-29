@@ -28,13 +28,6 @@ public sealed class MetaInvocationService(
         if (!SessionAccess.CanWrite(session, accountId, isAdmin))
             return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
 
-        session = await sessionManager.GetOrCreateByIdAsync(
-            session.Id,
-            session.ChannelId,
-            session.SenderId,
-            cancellationToken,
-            session.OwnerAccountId);
-
         var requestJson = JsonSerializer.SerializeToUtf8Bytes(
             request,
             MetaInvocationJsonContext.Default.MetaSkillInvocationRequest);
@@ -63,6 +56,12 @@ public sealed class MetaInvocationService(
         try
         {
             await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
+            session = await sessionManager.GetOrCreateByIdAsync(
+                session.Id,
+                session.ChannelId,
+                session.SenderId,
+                cancellationToken,
+                session.OwnerAccountId, sessionLockHeld: true);
             if (!SessionAccess.CanWrite(session, accountId, isAdmin))
             {
                 const string denied = "Session ownership changed before invocation execution.";
@@ -78,6 +77,7 @@ public sealed class MetaInvocationService(
             string result;
             try
             {
+                using var callerScope = new SessionWriteCaller(accountId, isAdmin).Enter();
                 session.AuthenticatedUserId = accountId;
                 result = await agentRuntime.InvokeMetaSkillAsync(session, request.Skill, request.Input, cancellationToken);
             }

@@ -22,7 +22,7 @@ using Xunit;
 
 namespace OpenClaw.Tests;
 
-public sealed class GatewayWorkersTests
+public sealed partial class GatewayWorkersTests
 {
     [Fact]
     public void CleanupSessionLocksOnce_DisposesRemovedOrphanedSemaphore()
@@ -968,30 +968,7 @@ public sealed class GatewayWorkersTests
         var approvalAuditStore = new ApprovalAuditStore(storagePath, NullLogger<ApprovalAuditStore>.Instance);
         var pairingManager = new OpenClaw.Core.Security.PairingManager(storagePath, NullLogger<OpenClaw.Core.Security.PairingManager>.Instance);
         var commandProcessor = new ChatCommandProcessor(sessionManager);
-        var runtimeMetrics = new OpenClaw.Core.Observability.RuntimeMetrics();
-        var providerRegistry = new LlmProviderRegistry();
-        var providerPolicies = new ProviderPolicyService(storagePath, NullLogger<ProviderPolicyService>.Instance);
-        var runtimeEvents = new RuntimeEventStore(storagePath, NullLogger<RuntimeEventStore>.Instance);
-        var operations = new RuntimeOperationsState
-        {
-            ProviderPolicies = providerPolicies,
-            ProviderRegistry = providerRegistry,
-            LlmExecution = new GatewayLlmExecutionService(
-                config,
-                providerRegistry,
-                providerPolicies,
-                runtimeEvents,
-                runtimeMetrics,
-                new OpenClaw.Core.Observability.ProviderUsageTracker(),
-                NullLogger<GatewayLlmExecutionService>.Instance),
-            PluginHealth = new PluginHealthService(storagePath, NullLogger<PluginHealthService>.Instance),
-            ApprovalGrants = new ToolApprovalGrantStore(storagePath, NullLogger<ToolApprovalGrantStore>.Instance),
-            RuntimeEvents = runtimeEvents,
-            OperatorAudit = new OperatorAuditStore(storagePath, NullLogger<OperatorAuditStore>.Instance),
-            WebhookDeliveries = new WebhookDeliveryStore(storagePath, NullLogger<WebhookDeliveryStore>.Instance),
-            ActorRateLimits = new ActorRateLimitService(storagePath, NullLogger<ActorRateLimitService>.Instance),
-            SessionMetadata = new SessionMetadataStore(storagePath, NullLogger<SessionMetadataStore>.Instance)
-        };
+        var operations = CreateOperations(config, storagePath);
 
         using var lifetime = new TestApplicationLifetime();
         GatewayWorkers.Start(
@@ -1766,6 +1743,34 @@ public sealed class GatewayWorkersTests
                 }
             ]
         };
+
+    private static RuntimeOperationsState CreateOperations(GatewayConfig config, string storagePath)
+    {
+        var runtimeMetrics = new OpenClaw.Core.Observability.RuntimeMetrics();
+        var providerRegistry = new LlmProviderRegistry();
+        var providerPolicies = new ProviderPolicyService(storagePath, NullLogger<ProviderPolicyService>.Instance);
+        var runtimeEvents = new RuntimeEventStore(storagePath, NullLogger<RuntimeEventStore>.Instance);
+        return new RuntimeOperationsState
+        {
+            ProviderPolicies = providerPolicies,
+            ProviderRegistry = providerRegistry,
+            LlmExecution = new GatewayLlmExecutionService(
+                config,
+                providerRegistry,
+                providerPolicies,
+                runtimeEvents,
+                runtimeMetrics,
+                new OpenClaw.Core.Observability.ProviderUsageTracker(),
+                NullLogger<GatewayLlmExecutionService>.Instance),
+            PluginHealth = new PluginHealthService(storagePath, NullLogger<PluginHealthService>.Instance),
+            ApprovalGrants = new ToolApprovalGrantStore(storagePath, NullLogger<ToolApprovalGrantStore>.Instance),
+            RuntimeEvents = runtimeEvents,
+            OperatorAudit = new OperatorAuditStore(storagePath, NullLogger<OperatorAuditStore>.Instance),
+            WebhookDeliveries = new WebhookDeliveryStore(storagePath, NullLogger<WebhookDeliveryStore>.Instance),
+            ActorRateLimits = new ActorRateLimitService(storagePath, NullLogger<ActorRateLimitService>.Instance),
+            SessionMetadata = new SessionMetadataStore(storagePath, NullLogger<SessionMetadataStore>.Instance)
+        };
+    }
 
     private static async Task<HeartbeatRunStatusDto> WaitForHeartbeatStatusAsync(
         HeartbeatService heartbeatService,

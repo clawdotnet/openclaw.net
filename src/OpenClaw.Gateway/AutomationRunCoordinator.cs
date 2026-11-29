@@ -56,7 +56,6 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 existingState?.QuarantinedAtUtc),
             LastRunAtUtc = now,
             LastCompletedAtUtc = existingState?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = existingState?.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = existingState?.LastVerifiedSuccessAtUtc,
             QuarantinedAtUtc = existingState?.QuarantinedAtUtc,
             NextRetryAtUtc = null,
@@ -138,7 +137,6 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 existing?.QuarantinedAtUtc),
             LastRunAtUtc = existing?.LastRunAtUtc ?? DateTimeOffset.UtcNow,
             LastCompletedAtUtc = existing?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = existing?.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = existing?.LastVerifiedSuccessAtUtc,
             QuarantinedAtUtc = existing?.QuarantinedAtUtc,
             NextRetryAtUtc = null,
@@ -275,7 +273,7 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 quarantinedAtUtc),
             LastRunAtUtc = existing?.LastRunAtUtc ?? now,
             LastCompletedAtUtc = completion.LifecycleState is AutomationLifecycleStates.Completed or AutomationLifecycleStates.Stuck ? now : existing?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = completion.LastDeliveredAtUtc ?? existing?.LastDeliveredAtUtc,
+            LastDeliveredAtUtc = completion.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = string.Equals(verificationStatus, AutomationVerificationStatuses.Verified, StringComparison.OrdinalIgnoreCase)
                 ? now
                 : existing?.LastVerifiedSuccessAtUtc,

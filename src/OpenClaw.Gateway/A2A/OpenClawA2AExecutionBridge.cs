@@ -25,14 +25,14 @@ internal sealed class OpenClawA2AExecutionBridge : IOpenClawA2AExecutionBridge
         CancellationToken cancellationToken)
     {
         var runtime = _runtimeHolder.Runtime;
+        await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(request.SessionId, cancellationToken);
         var session = await runtime.SessionManager.GetOrCreateByIdAsync(
             request.SessionId,
             request.ChannelId,
             request.SenderId,
             cancellationToken,
-            A2ACallerContext.AccountId);
+            A2ACallerContext.AccountId, sessionLockHeld: true);
 
-        await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
 
         // A2A task ids can name an existing session, so apply the same ownership rule as the other surfaces.
         if (!SessionAccess.CanWrite(session, A2ACallerContext.AccountId, A2ACallerContext.IsAdmin))
@@ -43,6 +43,7 @@ internal sealed class OpenClawA2AExecutionBridge : IOpenClawA2AExecutionBridge
         }
 
         // The A2A request's SenderId is the caller's contextId, so the turn's identity comes from the signed-in account.
+        using var callerScope = new SessionWriteCaller(A2ACallerContext.AccountId, A2ACallerContext.IsAdmin).Enter();
         session.AuthenticatedUserId = A2ACallerContext.AccountId;
 
         var (handled, commandResponse) = await runtime.CommandProcessor.TryProcessCommandAsync(

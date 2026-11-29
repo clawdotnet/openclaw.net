@@ -75,6 +75,7 @@ public sealed class HeartbeatCostEstimateDto
 
 public sealed class HeartbeatRunStatusDto
 {
+    public string? RunId { get; init; }
     public string Outcome { get; init; } = "never";
     public DateTimeOffset? LastRunAtUtc { get; init; }
     public DateTimeOffset? LastDeliveredAtUtc { get; init; }
