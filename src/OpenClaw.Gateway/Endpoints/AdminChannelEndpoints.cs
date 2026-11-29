@@ -98,13 +98,9 @@ internal static class AdminChannelEndpoints
             switch (channel)
             {
                 case "feishu":
-                    channelStore.Delete("feishu");
-                    // Clear override, revert to appsettings config
                     if (feishu is not null)
-                    {
-                        feishu.SetRuntimeConfig(null);
-                        await feishu.RestartAsync(ctx.RequestAborted);
-                    }
+                        await feishu.UpdateConfigAsync(null, ctx.RequestAborted);
+                    channelStore.Delete("feishu");
                     break;
                 case "dingtalk":
                     channelStore.Delete("dingtalk");
@@ -158,6 +154,18 @@ internal static class AdminChannelEndpoints
                 new OperationStatusResponse { Success = false, Error = "Request body is required." },
                 CoreJsonContext.Default.OperationStatusResponse,
                 statusCode: StatusCodes.Status400BadRequest);
+
+        try
+        {
+            _ = FeishuAccountProjection.ListAccountIds(patch);
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Results.Json(
+                new OperationStatusResponse { Success = false, Error = ex.Message },
+                CoreJsonContext.Default.OperationStatusResponse,
+                statusCode: StatusCodes.Status400BadRequest);
+        }
 
         // Persist to volume first so the config survives a container restart.
         channelStore.Save("feishu", patch, CoreJsonContext.Default.FeishuChannelConfig);

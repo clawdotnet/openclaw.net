@@ -26,10 +26,17 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     private readonly ILogger<FeishuChannel> _logger;
     private readonly SemaphoreSlim _rebuildLock = new(1, 1);
 
-    private volatile FeishuChannelConfig? _runtimeOverride;
-    private Dictionary<string, FeishuClient> _children = new(StringComparer.OrdinalIgnoreCase);
+    private readonly FeishuMessageDedup _dedup = new();
+    private volatile Generation _generation;
     private CancellationToken _appLifetime = CancellationToken.None;
     private int _sendInFlight;
+    private bool _started;
+    private bool _disposed;
+
+    private sealed record Generation(
+        FeishuChannelConfig Root,
+        Dictionary<string, FeishuClient> Children,
+        TaskCompletionSource? OpenConnections = null);
 
     /// <summary>Construct multi-account facade.</summary>
     public FeishuChannel(
@@ -37,6 +44,7 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         ILoggerFactory loggerFactory)
     {
         _initialConfig = initialConfig ?? throw new ArgumentNullException(nameof(initialConfig));
+        _generation = new Generation(_initialConfig, new(StringComparer.OrdinalIgnoreCase));
         _loggerFactory = loggerFactory ?? throw new ArgumentNullException(nameof(loggerFactory));
         _logger = loggerFactory.CreateLogger<FeishuChannel>();
     }
@@ -48,42 +56,61 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     public event Func<InboundMessage, CancellationToken, ValueTask>? OnMessageReceived;
 
     /// <summary>Effective root config (includes Accounts map).</summary>
-    public FeishuChannelConfig GetEffectiveConfig() => _runtimeOverride ?? _initialConfig;
+    public FeishuChannelConfig GetEffectiveConfig() => _generation.Root;
 
     /// <summary>Admin read surface.</summary>
     public FeishuChannelConfig GetEffectiveConfigForAdmin() => GetEffectiveConfig();
 
-    /// <summary>In-memory override; pass <c>null</c> to revert to appsettings.</summary>
-    public void SetRuntimeConfig(FeishuChannelConfig? cfg) => _runtimeOverride = cfg;
-
-    /// <summary>Override config and rebuild child clients.</summary>
-    public async Task UpdateConfigAsync(FeishuChannelConfig newConfig, CancellationToken ct = default)
+    /// <summary>Set the startup override before starting any children.</summary>
+    public void SetRuntimeConfig(FeishuChannelConfig? cfg)
     {
-        SetRuntimeConfig(newConfig);
-        _logger.LogInformation("Feishu multi-account runtime config updated — rebuilding children.");
-        await RestartAsync(ct).ConfigureAwait(false);
+        _rebuildLock.Wait();
+        try
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_started)
+                throw new InvalidOperationException("Use UpdateConfigAsync after starting the Feishu channel.");
+            _generation = _generation with { Root = cfg ?? _initialConfig };
+        }
+        finally
+        {
+            _rebuildLock.Release();
+        }
     }
+
+    /// <summary>Publish replacement config and clients together; null restores startup defaults.</summary>
+    public Task UpdateConfigAsync(FeishuChannelConfig? newConfig, CancellationToken ct = default)
+        => RebuildAsync(newConfig ?? _initialConfig, lifetime: null, ct);
 
     /// <inheritdoc />
     public Task StartAsync(CancellationToken ct)
-    {
-        _appLifetime = ct;
-        return RebuildAndStartChildrenAsync(ct);
-    }
+        => RebuildAsync(candidate: null, lifetime: ct, ct);
 
     /// <inheritdoc />
-    public async Task RestartAsync(CancellationToken ct)
+    public Task RestartAsync(CancellationToken ct)
+        => RebuildAsync(candidate: null, lifetime: null, ct);
+
+    private async Task RebuildAsync(
+        FeishuChannelConfig? candidate,
+        CancellationToken? lifetime,
+        CancellationToken ct)
     {
         await _rebuildLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            // Always rebuild under the StartAsync lifetime — never the admin request token.
-            var previous = _children;
-            await RebuildAndStartChildrenAsync(_appLifetime).ConfigureAwait(false);
-            await DisposeClientsAsync(previous).ConfigureAwait(false);
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var previous = _generation;
+            var nextLifetime = lifetime ?? _appLifetime;
+            var replacement = await BuildAndStartChildrenAsync(candidate ?? previous.Root, nextLifetime)
+                .ConfigureAwait(false);
+            _appLifetime = nextLifetime;
+            _generation = replacement;
+            _started = true;
+            replacement.OpenConnections?.SetResult();
+            await DisposeClientsAsync(previous.Children).ConfigureAwait(false);
             _logger.LogInformation(
                 "Feishu multi-account channel restarted with {Count} client(s).",
-                _children.Count);
+                replacement.Children.Count);
         }
         finally
         {
@@ -99,10 +126,10 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         Interlocked.Increment(ref _sendInFlight);
         try
         {
-            var root = GetEffectiveConfig();
-            var accountId = FeishuAccountProjection.ResolveOutboundAccountId(root, message.AccountId);
+            var generation = _generation;
+            var accountId = FeishuAccountProjection.ResolveOutboundAccountId(generation.Root, message.AccountId);
 
-            if (!_children.TryGetValue(accountId, out var child))
+            if (!generation.Children.TryGetValue(accountId, out var child))
             {
                 throw new ChannelDeliveryException(
                     $"Feishu account '{accountId}' is not available.",
@@ -138,7 +165,7 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         get
         {
             var ids = new List<string>();
-            foreach (var child in _children.Values)
+            foreach (var child in _generation.Children.Values)
             {
                 var openId = child.BotOpenId;
                 if (!string.IsNullOrWhiteSpace(openId) &&
@@ -167,9 +194,9 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         if (string.IsNullOrWhiteSpace(messageId))
             return;
 
-        var root = GetEffectiveConfig();
-        var resolvedAccountId = FeishuAccountProjection.ResolveOutboundAccountId(root, accountId);
-        if (!_children.TryGetValue(resolvedAccountId, out var child))
+        var generation = _generation;
+        var resolvedAccountId = FeishuAccountProjection.ResolveOutboundAccountId(generation.Root, accountId);
+        if (!generation.Children.TryGetValue(resolvedAccountId, out var child))
         {
             _logger.LogDebug(
                 "Feishu typing skipped: account '{AccountId}' not available.",
@@ -200,10 +227,21 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        var snapshot = _children;
-        _children = new Dictionary<string, FeishuClient>(StringComparer.OrdinalIgnoreCase);
-        await DisposeClientsAsync(snapshot).ConfigureAwait(false);
-        _rebuildLock.Dispose();
+        await _rebuildLock.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            var previous = _generation;
+            _generation = new Generation(previous.Root, new(StringComparer.OrdinalIgnoreCase));
+            await DisposeClientsAsync(previous.Children).ConfigureAwait(false);
+            _dedup.Dispose();
+        }
+        finally
+        {
+            _rebuildLock.Release();
+        }
     }
 
     /// <summary>
@@ -211,32 +249,34 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
     /// so SendAsync never observes an empty routing table mid-rebuild.
     /// On any StartAsync failure, disposes the unpublished generation and keeps the previous map.
     /// </summary>
-    private async Task RebuildAndStartChildrenAsync(CancellationToken ct)
+    private async Task<Generation> BuildAndStartChildrenAsync(FeishuChannelConfig root, CancellationToken ct)
     {
-        var root = GetEffectiveConfig();
         var next = new Dictionary<string, FeishuClient>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var accountId in FeishuAccountProjection.ListAccountIds(root))
-        {
-            var projected = FeishuAccountProjection.Project(root, accountId);
-            var child = new FeishuClient(
-                accountId,
-                projected,
-                _loggerFactory.CreateLogger<FeishuClient>());
-
-            child.OnMessageReceived += ForwardInboundAsync;
-            next[accountId] = child;
-        }
+        var openConnections = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         try
         {
+            foreach (var accountId in FeishuAccountProjection.ListAccountIds(root))
+            {
+                var projected = FeishuAccountProjection.Project(root, accountId);
+                var child = new FeishuClient(
+                    accountId,
+                    projected,
+                    _loggerFactory.CreateLogger<FeishuClient>(),
+                    http: null,
+                    dedup: _dedup,
+                    connectionsReady: openConnections.Task);
+                child.OnMessageReceived += ForwardInboundAsync;
+                next.Add(accountId, child);
+            }
+
             foreach (var (accountId, child) in next)
             {
                 _logger.LogInformation("Starting Feishu client account '{AccountId}'.", accountId);
                 await child.StartAsync(ct).ConfigureAwait(false);
             }
 
-            _children = next;
+            return new Generation(root, next, openConnections);
         }
         catch
         {
@@ -297,6 +337,7 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
     private readonly FeishuChannelConfig _initialConfig;
     private readonly HttpClient _http;
     private readonly ILogger<FeishuClient> _logger;
+    private readonly Task _connectionsReady;
     private readonly SemaphoreSlim _restartLock = new(1, 1);
 
     // In-memory override applied via UpdateConfigAsync (takes precedence over initial config)
@@ -325,7 +366,8 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
 
     // Two-layer dedup: memory TTL (5 min) + persistent disk (24 h) keyed on message_id.
     // Protects against Feishu event retries and replays after WebSocket reconnects / restarts.
-    private readonly FeishuMessageDedup _dedup = new();
+    private readonly FeishuMessageDedup _dedup;
+    private readonly bool _ownsDedup;
 
     // Serialize typing operations with credential changes so stop cannot overtake start.
     private readonly SemaphoreSlim _typingGate = new(1, 1);
@@ -368,13 +410,18 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
         string accountId,
         FeishuChannelConfig initialConfig,
         ILogger<FeishuClient> logger,
-        HttpClient? http)
+        HttpClient? http,
+        FeishuMessageDedup? dedup = null,
+        Task? connectionsReady = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
         _accountId = accountId.Trim();
         _initialConfig = initialConfig ?? throw new ArgumentNullException(nameof(initialConfig));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _http = http ?? HttpClientFactory.Create();
+        _dedup = dedup ?? new FeishuMessageDedup();
+        _ownsDedup = dedup is null;
+        _connectionsReady = connectionsReady ?? Task.CompletedTask;
     }
 
     /// <summary>Account id used for facade routing and inbound stamping.</summary>
@@ -536,6 +583,8 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
 
     private async Task RunWsLoopAsync(CancellationToken ct)
     {
+        // Do not receive events from a replacement until its routing map is published.
+        await _connectionsReady.WaitAsync(ct).ConfigureAwait(false);
         var backoff = TimeSpan.FromSeconds(2);
         const int maxBackoffSec = 60;
 
@@ -2185,8 +2234,6 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
             _typingGate.Release();
         }
 
-        _dedup.Dispose();
-
         if (_cts is not null)
         {
             await _cts.CancelAsync();
@@ -2209,6 +2256,8 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
         }
 
         _ws?.Dispose();
+        if (_ownsDedup)
+            _dedup.Dispose();
         _restartLock.Dispose();
         _typingGate.Dispose();
         _http.Dispose();

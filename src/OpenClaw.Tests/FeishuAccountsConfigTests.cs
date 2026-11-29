@@ -268,6 +268,49 @@ public sealed class FeishuAccountsConfigTests
         Assert.Contains("is not available", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Fact]
+    public async Task UpdateConfigAsync_WhenAccountKeysCollide_ShouldKeepThePreviousGeneration()
+    {
+        var previous = new FeishuChannelConfig { Accounts = { ["previous"] = new() } };
+        await using var channel = new FeishuChannel(previous, NullLoggerFactory.Instance);
+        var ct = TestContext.Current.CancellationToken;
+        await channel.StartAsync(ct);
+        var invalid = new FeishuChannelConfig { Accounts = { ["other"] = new(), [" other "] = new() } };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => channel.UpdateConfigAsync(invalid, ct));
+
+        Assert.Same(previous, channel.GetEffectiveConfig());
+        Assert.Equal("previous", FeishuAccountProjection.ResolveOutboundAccountId(channel.GetEffectiveConfig(), null));
+    }
+
+    [Fact]
+    public async Task TryClaimAsync_WhenSameAppClaimsConcurrently_ShouldPersistEachIdOnlyOnce()
+    {
+        var state = Directory.CreateTempSubdirectory("feishu-dedup-test-");
+        try
+        {
+            using var dedup = new FeishuMessageDedup(state.FullName);
+            var ct = TestContext.Current.CancellationToken;
+            var begin = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var claims = Enumerable.Range(0, 24).Select(async i =>
+            {
+                await begin.Task.WaitAsync(ct);
+                return await dedup.TryClaimAsync($"message-{i % 2}", "app-a", null, ct);
+            }).ToArray();
+            begin.SetResult();
+
+            Assert.Equal(2, (await Task.WhenAll(claims)).Count(claimed => claimed));
+            using var reopened = new FeishuMessageDedup(state.FullName);
+            Assert.False(await reopened.TryClaimAsync("message-0", "app-a", null, ct));
+            Assert.False(await reopened.TryClaimAsync("message-1", "app-a", null, ct));
+            Assert.True(await reopened.TryClaimAsync("message-0", "app-b", null, ct));
+        }
+        finally
+        {
+            state.Delete(recursive: true);
+        }
+    }
+
     /// <summary>SetRuntimeConfig(null) should revert to the initial Accounts map.</summary>
     [Fact]
     public void MultiAccount_SetRuntimeConfig_WhenNull_ShouldRevertToInitial()

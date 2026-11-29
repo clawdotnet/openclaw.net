@@ -14,6 +14,8 @@ public static class FeishuAccountProjection
     {
         ArgumentNullException.ThrowIfNull(root);
 
+        if (root.Accounts is null)
+            throw new InvalidOperationException("Feishu Accounts must be an object.");
         if (root.Accounts.Count == 0)
             return [FeishuAccountCredentialRefs.DefaultAccountId];
 
