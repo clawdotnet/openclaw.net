@@ -48,6 +48,35 @@ When `TypingIndicator` is enabled, Gateway typing start/stop hooks call Feishu r
 
 Requires the inbound message ID and an app with permission to send and delete message reactions (for example, `im:message.reactions:write_only`). Without the ID the hook is a no-op. Failures are logged without failing the agent turn. Failed deletions can be retried while the same app ID is configured. When changing app IDs, the adapter attempts cleanup with the old credentials, then discards any remaining tracking entries and logs a warning.
 
+#### Multi-account (`Accounts` map)
+
+Feishu supports the official account map. `ChannelId` remains `feishu`; inbound/outbound messages carry `AccountId`.
+
+```json
+"Feishu": {
+  "Enabled": true,
+  "AppIdRef": "env:FEISHU_APP_ID",
+  "AppSecretRef": "env:FEISHU_APP_SECRET",
+  "GroupPolicy": "open",
+  "TypingIndicator": true,
+  "Accounts": {
+    "default": {},
+    "team-bot": {
+      "AppIdRef": "env:FEISHU_APP_ID_team-bot",
+      "AppSecretRef": "env:FEISHU_APP_SECRET_team-bot"
+    }
+  }
+}
+```
+
+- `"default": {}` reuses the root AppId/AppSecret/refs and root policy (`GroupPolicy`, allowlists, `MaxInboundChars`, mention/media/typing flags).
+- Other keys default to `env:FEISHU_APP_ID_{key}` / `env:FEISHU_APP_SECRET_{key}` (key kept as-is, including hyphens).
+- An empty `Accounts` map starts only `default` (single-bot root config).
+- **Inheritance (non-nullable config):** an account entry that omits a field (or leaves the type default) keeps the root value. JSON `{}` means “credentials/policy from root.” There is no per-field “explicitly unset” marker.
+- **Disable an account:** remove its key from `Accounts` (do not rely on `Enabled: false` alone when the entry still has credentials or non-default policy — those stay treated as active).
+- Runtime composition uses `FeishuChannel` as a multi-account facade over N× `FeishuClient`.
+- Typing reactions are routed to the child client for the resolved `AccountId`.
+
 ### DingTalk
 
 ```jsonc

@@ -32,11 +32,11 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: true);
 
-        await channel.SetTypingReactionAsync("om_msg_1", true, CancellationToken.None);
-        channel.SetRuntimeConfig(new FeishuChannelConfig { Enabled = true, TypingIndicator = false });
-        await channel.SetTypingReactionAsync("om_msg_1", false, CancellationToken.None);
+        await client.SendTypingAsync("ou_user", true, null, "om_msg_1", CancellationToken.None);
+        client.SetRuntimeConfig(new FeishuChannelConfig { Enabled = true, TypingIndicator = false });
+        await client.SendTypingAsync("ou_user", false, null, "om_msg_1", CancellationToken.None);
 
         Assert.Equal(2, calls.Count);
         Assert.Equal("POST", calls[0].Method);
@@ -71,10 +71,10 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        var client = CreateClientWithCredentials(http, typingIndicator: true);
 
-        await channel.SetTypingReactionAsync("om_dispose", true, CancellationToken.None);
-        await channel.DisposeAsync();
+        await client.SendTypingAsync("ou_user", true, null, "om_dispose", CancellationToken.None);
+        await client.DisposeAsync();
 
         Assert.Contains(
             calls,
@@ -95,14 +95,9 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: false);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: false);
 
-        await channel.SendTypingAsync(
-            "ou_user",
-            isTyping: true,
-            accountId: null,
-            messageId: "om_disabled",
-            CancellationToken.None);
+        await client.SendTypingAsync("ou_user", true, null, "om_disabled", CancellationToken.None);
 
         Assert.Empty(calls);
     }
@@ -120,14 +115,9 @@ public sealed class FeishuTypingReactionTests
             };
         }));
 
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: true);
 
-        await channel.SendTypingAsync(
-            "ou_user",
-            isTyping: true,
-            accountId: null,
-            messageId: null,
-            CancellationToken.None);
+        await client.SendTypingAsync("ou_user", true, null, null, CancellationToken.None);
 
         Assert.Empty(calls);
     }
@@ -146,11 +136,11 @@ public sealed class FeishuTypingReactionTests
             deletes.Add(req.RequestUri!.AbsolutePath);
             return deletes.Count == 1 ? JsonResponse($$"""{"code":{{code}}}""", status) : JsonResponse("""{"code":0}""");
         }));
-        var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        var client = CreateClientWithCredentials(http, typingIndicator: true);
 
-        await channel.SendTypingAsync("ou_user", true, null, "om_retry", CancellationToken.None);
-        await channel.SendTypingAsync("ou_user", false, null, "om_retry", CancellationToken.None);
-        await channel.DisposeAsync();
+        await client.SendTypingAsync("ou_user", true, null, "om_retry", CancellationToken.None);
+        await client.SendTypingAsync("ou_user", false, null, "om_retry", CancellationToken.None);
+        await client.DisposeAsync();
 
         Assert.Equal(2, deletes.Count);
         Assert.All(deletes, path => Assert.EndsWith("/om_retry/reactions/retry-id", path, StringComparison.Ordinal));
@@ -173,13 +163,13 @@ public sealed class FeishuTypingReactionTests
             deletes.Add(req.RequestUri!.AbsolutePath);
             return Task.FromResult(JsonResponse("""{"code":0}"""));
         }));
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: true);
         using var turn = new CancellationTokenSource();
 
-        var start = channel.SendTypingAsync("ou_user", true, null, "om_late", turn.Token).AsTask();
+        var start = client.SendTypingAsync("ou_user", true, null, "om_late", turn.Token).AsTask();
         await postStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
         turn.Cancel();
-        var stop = channel.SendTypingAsync("ou_user", false, null, "om_late", CancellationToken.None).AsTask();
+        var stop = client.SendTypingAsync("ou_user", false, null, "om_late", CancellationToken.None).AsTask();
         postResponse.SetResult(JsonResponse("""{"code":0,"data":{"reaction_id":"late-id"}}"""));
         await Task.WhenAll(start, stop).WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
 
@@ -203,12 +193,12 @@ public sealed class FeishuTypingReactionTests
             deletes.Add(req.RequestUri!.AbsolutePath);
             return Task.FromResult(JsonResponse("""{"code":0}"""));
         }));
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: true);
         var ct = TestContext.Current.CancellationToken;
-        var start = channel.SendTypingAsync("ou_user", true, null, "om_restart", ct).AsTask();
+        var start = client.SendTypingAsync("ou_user", true, null, "om_restart", ct).AsTask();
         await postStarted.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
-        channel.SetRuntimeConfig(new FeishuChannelConfig { Enabled = false });
-        var restart = channel.RestartAsync(ct);
+        client.SetRuntimeConfig(new FeishuChannelConfig { Enabled = false });
+        var restart = client.RestartAsync(ct);
         postResponse.SetResult(JsonResponse("""{"code":0,"data":{"reaction_id":"restart-id"}}"""));
         await Task.WhenAll(start, restart).WaitAsync(TimeSpan.FromSeconds(5), ct);
 
@@ -227,38 +217,38 @@ public sealed class FeishuTypingReactionTests
             deletes.Add(req.RequestUri!.AbsolutePath);
             return JsonResponse("""{"code":0}""", HttpStatusCode.ServiceUnavailable);
         }));
-        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        await using var client = CreateClientWithCredentials(http, typingIndicator: true);
         // Prevent the replacement config from opening a real WebSocket.
-        typeof(FeishuChannel)
+        typeof(FeishuClient)
             .GetField("_appLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(channel, new CancellationToken(canceled: true));
+            .SetValue(client, new CancellationToken(canceled: true));
 
         var ct = TestContext.Current.CancellationToken;
-        await channel.SendTypingAsync("ou_user", true, null, "om_old", ct);
-        await channel.UpdateConfigAsync(
+        await client.SendTypingAsync("ou_user", true, null, "om_old", ct);
+        await client.UpdateConfigAsync(
             new FeishuChannelConfig { Enabled = true, AppId = "replacement-app", AppSecret = "replacement-secret" }, ct);
-        await channel.UpdateConfigAsync(
+        await client.UpdateConfigAsync(
             new FeishuChannelConfig { Enabled = true, AppId = "fixture-app", AppSecret = "fixture-secret" }, ct);
-        await channel.SendTypingAsync("ou_user", false, null, "om_old", ct);
+        await client.SendTypingAsync("ou_user", false, null, "om_old", ct);
 
         Assert.EndsWith("/om_old/reactions/old-id", Assert.Single(deletes), StringComparison.Ordinal);
     }
 
-    private static FeishuChannel CreateChannelWithCredentials(HttpClient http, bool typingIndicator)
+    private static FeishuClient CreateClientWithCredentials(HttpClient http, bool typingIndicator)
     {
-        var channel = new FeishuChannel(
+        var client = new FeishuClient(
             new FeishuChannelConfig { Enabled = true, TypingIndicator = typingIndicator },
-            NullLogger<FeishuChannel>.Instance,
+            NullLogger<FeishuClient>.Instance,
             http);
 
-        typeof(FeishuChannel)
+        typeof(FeishuClient)
             .GetField("_appId", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(channel, "fixture-app");
-        typeof(FeishuChannel)
+            .SetValue(client, "fixture-app");
+        typeof(FeishuClient)
             .GetField("_appSecret", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .SetValue(channel, "fixture-secret");
+            .SetValue(client, "fixture-secret");
 
-        return channel;
+        return client;
     }
 
     private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK)
