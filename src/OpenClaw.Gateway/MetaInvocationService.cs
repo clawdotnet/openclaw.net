@@ -33,6 +33,7 @@ public sealed class MetaInvocationService(
             MetaInvocationJsonContext.Default.MetaSkillInvocationRequest);
         var requestHash = Convert.ToHexString(SHA256.HashData(requestJson));
         // Replays, including a running invocation, should return without waiting for its session lease.
+        using var admission = await store.AcquireAdmissionAsync(callerId, idempotencyKey, cancellationToken);
         var existing = await store.FindAsync(callerId, idempotencyKey, requestHash, cancellationToken);
         if (existing is not null)
             return Replay(existing);
@@ -45,6 +46,8 @@ public sealed class MetaInvocationService(
 
         // Only claim a key once execution is admitted. Another request can claim it during admission.
         var claim = await store.BeginOrGetAsync(callerId, idempotencyKey, requestHash, cancellationToken);
+        // Wake duplicates as soon as the durable status is visible, while this turn still owns the session.
+        admission.Dispose();
         if (claim.Kind != MetaInvocationClaimKind.Started)
             return Replay(claim);
 

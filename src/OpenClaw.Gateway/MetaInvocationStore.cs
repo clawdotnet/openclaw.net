@@ -10,6 +10,7 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
     private readonly string _lockPath;
     private readonly int _retentionDays;
     private readonly ConcurrentDictionary<Guid, FileStream> _activeLeases = new();
+    private readonly ConcurrentDictionary<(string Caller, string Key), AdmissionLease> _admissions = new();
 
     public MetaInvocationStore(string storagePath, int retentionDays)
     {
@@ -29,6 +30,31 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
     {
         _ = cancellationToken;
         return Task.CompletedTask;
+    }
+
+    internal async ValueTask<IDisposable> AcquireAdmissionAsync(string callerId, string key, CancellationToken ct)
+    {
+        var identity = (callerId, key);
+        var lease = new AdmissionLease(this, identity);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = _admissions.GetOrAdd(identity, lease);
+            if (current == lease)
+                return lease;
+            await current.Released.Task.WaitAsync(ct);
+        }
+    }
+
+    private sealed class AdmissionLease(MetaInvocationStore store, (string Caller, string Key) key) : IDisposable
+    {
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Dispose()
+        {
+            if (store._admissions.TryRemove(new KeyValuePair<(string, string), AdmissionLease>(key, this)))
+                Released.TrySetResult();
+        }
     }
 
     public async Task<MetaInvocationClaim> BeginOrGetAsync(
@@ -55,11 +81,11 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         var existingIndex = records.FindIndex(record =>
             string.Equals(record.CallerId, callerId, StringComparison.Ordinal) &&
             string.Equals(record.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
+        if (removed && (!create || existingIndex >= 0))
+            await SaveAsync(records, cancellationToken);
+
         if (existingIndex >= 0)
         {
-            if (removed && create)
-                await SaveAsync(records, cancellationToken);
-
             var existing = records[existingIndex];
             var kind = string.Equals(existing.RequestHash, requestHash, StringComparison.Ordinal)
                 ? MetaInvocationClaimKind.Existing

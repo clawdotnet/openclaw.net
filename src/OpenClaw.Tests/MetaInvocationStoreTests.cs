@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 using OpenClaw.Agent;
@@ -39,6 +40,79 @@ public sealed class MetaInvocationStoreTests
             Assert.Equal(200, retry.StatusCode);
             Assert.Equal("done", retry.Response!.Result);
             await runtime.Received(1).InvokeMetaSkillAsync(session, "skill", "input", ct);
+        }
+        finally
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData("current")]
+    [InlineData("missing")]
+    public async Task FindAsync_WhenRetentionExpires_ShouldPersistPruningOnHitAndMiss(string key)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = CreateStoragePath();
+        try
+        {
+            using var store = new MetaInvocationStore(path, 1);
+            var now = DateTimeOffset.UtcNow;
+            var record = new MetaInvocationRecord("caller", "current", "hash", Guid.NewGuid(),
+                MetaInvocationStatus.Completed, "result", null, now);
+            List<MetaInvocationRecord> records = [record, record with
+            {
+                IdempotencyKey = "expired", InvocationId = Guid.NewGuid(), CreatedAtUtc = now.AddDays(-2)
+            }];
+            var ledger = Path.Join(path, "meta-invocations.json");
+            await File.WriteAllTextAsync(ledger, JsonSerializer.Serialize(records, MetaInvocationJsonContext.Default.ListMetaInvocationRecord), ct);
+            var found = await store.FindAsync("caller", key, "hash", ct);
+            Assert.Equal(key == "current", found is not null);
+            var remaining = JsonSerializer.Deserialize(await File.ReadAllTextAsync(ledger, ct), MetaInvocationJsonContext.Default.ListMetaInvocationRecord);
+            Assert.Equal(record, Assert.Single(remaining!));
+        }
+        finally
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task InvokeAsync_WhenDuplicatesArriveBeforeAdmission_ShouldReturnRunningDuringExecution()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = CreateStoragePath();
+        try
+        {
+            using var store = new MetaInvocationStore(path, 30);
+            await using var sessions = new SessionManager(Substitute.For<IMemoryStore>(),
+                new GatewayConfig { Tooling = new() { DurableActionJournal = false } });
+            var target = await sessions.GetOrCreateAsync("test", "target", ct);
+            var finish = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var runtime = Substitute.For<IAgentRuntime>();
+            runtime.InvokeMetaSkillAsync(target, "skill", "input", ct).Returns(finish.Task);
+            var service = new MetaInvocationService(store, sessions, runtime, NullLogger<MetaInvocationService>.Instance);
+            var request = new MetaSkillInvocationRequest("skill", "input", target.Id);
+            Task<MetaInvocationExecutionResult>[] calls;
+            await using (await sessions.AcquireSessionLockAsync(target.Id, ct))
+            {
+                calls = [service.InvokeAsync("caller", null, false, "key", request, ct),
+                    service.InvokeAsync("caller", null, false, "key", request, ct)];
+                Assert.All(calls, call => Assert.False(call.IsCompleted));
+            }
+            try
+            {
+                var first = await Task.WhenAny(calls).WaitAsync(TimeSpan.FromSeconds(5), ct);
+                Assert.Equal(202, (await first).StatusCode);
+            }
+            finally
+            {
+                finish.TrySetResult("done");
+            }
+            var results = await Task.WhenAll(calls);
+            Assert.Single(results, result => result.StatusCode == 200);
+            Assert.Equal(results[0].Response!.InvocationId, results[1].Response!.InvocationId);
+            await runtime.Received(1).InvokeMetaSkillAsync(target, "skill", "input", ct);
         }
         finally
         {
