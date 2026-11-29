@@ -125,6 +125,34 @@ public sealed class SqliteSearchMaintenanceTests : IDisposable
         await store.DeleteSessionAsync("one", ct);
     }
 
+    [Theory]
+    [InlineData("[null]")]
+    [InlineData("null")]
+    [InlineData("[{\"role\":\"tool\",\"toolCalls\":[null]}]")]
+    public async Task SearchSessionsAsync_WhenStoredHistoryIsMalformed_ShouldMigrateOtherSessions(string history)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using (var store = new SqliteMemoryStore(Database, false))
+            await store.SaveSessionAsync(CreateSession("healthy", "needle"), ct);
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = """
+                INSERT INTO sessions(id, json, updated_at) VALUES('bad',
+                    json_object('id','bad','channelId','test','senderId','user','history',json($history)),0);
+                """;
+            cmd.Parameters.AddWithValue("$history", history);
+            cmd.ExecuteNonQuery();
+        }
+        foreach (var fts in new[] { true, false })
+        {
+            using var store = new SqliteMemoryStore(Database, fts);
+            var hit = Assert.Single((await store.SearchSessionsAsync(new() { Text = "needle" }, ct)).Items);
+            Assert.Equal("healthy", hit.SessionId);
+        }
+    }
+
     private long ReadFirstRowId()
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());

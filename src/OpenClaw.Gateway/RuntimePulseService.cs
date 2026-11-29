@@ -203,15 +203,19 @@ internal sealed class RuntimePulseService : BackgroundService
                 session.ModelOverride = config.Model;
             }
 
+            var previousIdentity = session.AuthenticatedUserId;
             string output;
             long inputBefore = session.TotalInputTokens;
             long outputBefore = session.TotalOutputTokens;
             try
             {
+                using var pulseScope = new SessionWriteCaller(null, false).Enter();
+                session.AuthenticatedUserId = null;
                 output = await runtime.AgentRuntime.RunAsync(session, prompt, ct);
             }
             finally
             {
+                session.AuthenticatedUserId = previousIdentity;
                 if (!string.IsNullOrWhiteSpace(config.Model))
                     session.ModelOverride = originalModel;
                 if (isolatedHistory is not null)

@@ -269,6 +269,8 @@ public sealed class AutomationRunCoordinatorTests
         var ct = TestContext.Current.CancellationToken;
         using var harness = CreateHarness();
         var dispatcher = harness.Coordinator;
+        var quarantined = cancelled ? DateTimeOffset.UtcNow : (DateTimeOffset?)null;
+        await harness.Store.SaveRunStateAsync(new() { AutomationId = "report", QuarantinedAtUtc = quarantined }, ct);
         var dispatch = await dispatcher.PrepareDispatchAsync(new()
         {
             AutomationId = "report", ChannelId = "test", SessionId = "test", SenderId = "user", Prompt = "report"
@@ -291,6 +293,8 @@ public sealed class AutomationRunCoordinatorTests
         Assert.Equal(AutomationLifecycleStates.Completed, state!.LifecycleState);
         Assert.Equal(AutomationVerificationStatuses.Failed, record!.VerificationStatus);
         Assert.Equal(state.LastCompletedAtUtc, record.CompletedAtUtc);
+        Assert.Equal(quarantined, state.QuarantinedAtUtc);
+        Assert.Equal(quarantined.HasValue ? AutomationHealthStates.Quarantined : AutomationHealthStates.Degraded, state.HealthState);
     }
 
     [Theory]

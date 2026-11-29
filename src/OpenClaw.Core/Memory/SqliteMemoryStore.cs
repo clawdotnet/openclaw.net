@@ -206,7 +206,7 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         if (_enableFtsRequested)
         {
             // Sessions saved with FTS disabled (and pre-migration rows) have no index checkpoint.
-            cmd.CommandText = "SELECT json FROM sessions WHERE json_valid(json) AND id NOT IN (SELECT session_id FROM session_search_state);";
+            cmd.CommandText = "SELECT json, id FROM sessions WHERE json_valid(json) AND id NOT IN (SELECT session_id FROM session_search_state);";
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
@@ -220,12 +220,21 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
                     _logger?.LogWarning(ex, "Skipping unreadable session during search index migration.");
                     continue;
                 }
-                if (session is not null)
-                    SyncSessionSearchIndex(conn, tx, session);
+                if (session is null || session.Id != reader.GetString(1) || !HasIndexableTranscript(session))
+                {
+                    _logger?.LogWarning("Skipping invalid transcript for session {SessionId} during index migration.", reader.GetString(1));
+                    continue;
+                }
+                SyncSessionSearchIndex(conn, tx, session);
             }
         }
         tx.Commit();
     }
+
+    private static bool HasIndexableTranscript(Session session)
+        => session.Id is not null && session.ChannelId is not null && session.SenderId is not null &&
+           session.History is not null && session.History.All(static turn =>
+               turn?.Role is not null && (turn.ToolCalls is null || turn.ToolCalls.All(static call => call is not null)));
 
     public IAsyncEnumerable<Session> ReadSnapshotsAsync(DateTimeOffset? since, CancellationToken ct)
         => ReadSnapshotsAsync(since, null, ct);
@@ -256,7 +265,8 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             Session? snapshot;
             try { snapshot = JsonSerializer.Deserialize(reader.GetString(0), CoreJsonContext.Default.Session); }
             catch (JsonException ex) { _logger?.LogWarning(ex, "Skipping an unreadable capture snapshot."); continue; }
-            if (snapshot is not null) yield return snapshot;
+            if (snapshot is not null && (filter is null || HasIndexableTranscript(snapshot)))
+                yield return snapshot;
         }
     }
 

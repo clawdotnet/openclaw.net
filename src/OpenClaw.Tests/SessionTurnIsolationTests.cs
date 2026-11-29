@@ -82,6 +82,35 @@ public sealed class SessionTurnIsolationTests
         Assert.Null(manager.TryGetActiveById(resident.Id));
     }
 
+    [Fact]
+    public async Task RunAsync_WhenShutdownInterruptsSweep_ShouldWaitUntilTheEvictionLeaseIsReleased()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var saving = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var store = Substitute.For<IMemoryStore>();
+        store.SaveSessionAsync(Arg.Any<Session>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            saving.TrySetResult();
+            return new ValueTask(finish.Task.WaitAsync(ct));
+        });
+        await using var manager = new SessionManager(store, new GatewayConfig
+        {
+            SessionTimeoutMinutes = 1, Tooling = new() { DurableActionJournal = false }
+        });
+        var session = await manager.GetOrCreateAsync("test", "idle", ct);
+        session.LastActiveAt = DateTimeOffset.UtcNow.AddHours(-1);
+        using var stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var loop = GatewaySessionCleanupWorker.RunAsync(Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+            manager, stopping.Token, TimeSpan.FromMilliseconds(1));
+        await saving.Task.WaitAsync(ct);
+        stopping.Cancel();
+        Assert.False(loop.IsCompleted);
+        finish.SetResult();
+        await loop.WaitAsync(ct);
+        Assert.Equal(1, manager.SessionLocks[session.Id].CurrentCount);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

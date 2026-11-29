@@ -1,38 +1,35 @@
-using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using OpenClaw.Core.Sessions;
 
 namespace OpenClaw.Gateway.Extensions;
 
-internal sealed class GatewaySessionCleanupWorker
+internal static class GatewaySessionCleanupWorker
 {
-    public void Start(
-        IHostApplicationLifetime lifetime,
-        ILogger logger,
-        SessionManager sessionManager)
+    public static async Task RunAsync(ILogger logger, SessionManager sessionManager, CancellationToken stopping,
+        TimeSpan? interval = null)
     {
-        _ = Task.Run(async () =>
+        using var timer = new PeriodicTimer(interval ?? TimeSpan.FromMinutes(5));
+        try
         {
-            using var timer = new PeriodicTimer(TimeSpan.FromMinutes(5));
-            while (await timer.WaitForNextTickAsync(lifetime.ApplicationStopping))
+            while (await timer.WaitForNextTickAsync(stopping))
             {
                 try
                 {
-                    var evicted = await sessionManager.SweepExpiredActiveSessionsAsync(lifetime.ApplicationStopping);
+                    var evicted = await sessionManager.SweepExpiredActiveSessionsAsync(stopping);
                     if (evicted > 0)
                         logger.LogDebug("Proactive active-session sweep evicted {Count} expired sessions", evicted);
 
                     sessionManager.CleanupSessionLocksOnce(DateTimeOffset.UtcNow, TimeSpan.FromHours(2));
                 }
-                catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
-                {
-                    return;
-                }
-                catch (Exception ex)
+                catch (Exception ex) when (!stopping.IsCancellationRequested)
                 {
                     logger.LogError(ex, "Error during session lock cleanup");
                 }
             }
-        }, lifetime.ApplicationStopping);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested)
+        {
+            // The shutdown coordinator awaits this loop before disposing session resources.
+        }
     }
 }

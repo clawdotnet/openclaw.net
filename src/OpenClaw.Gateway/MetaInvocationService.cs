@@ -32,49 +32,30 @@ public sealed class MetaInvocationService(
             request,
             MetaInvocationJsonContext.Default.MetaSkillInvocationRequest);
         var requestHash = Convert.ToHexString(SHA256.HashData(requestJson));
+        // Replays, including a running invocation, should return without waiting for its session lease.
+        var existing = await store.FindAsync(callerId, idempotencyKey, requestHash, cancellationToken);
+        if (existing is not null)
+            return Replay(existing);
+
+        await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
+        session = await sessionManager.GetOrCreateByIdAsync(
+            session.Id, session.ChannelId, session.SenderId, cancellationToken, session.OwnerAccountId);
+        if (!SessionAccess.CanWrite(session, accountId, isAdmin))
+            return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
+
+        // Only claim a key once execution is admitted. Another request can claim it during admission.
         var claim = await store.BeginOrGetAsync(callerId, idempotencyKey, requestHash, cancellationToken);
+        if (claim.Kind != MetaInvocationClaimKind.Started)
+            return Replay(claim);
 
-        if (claim.Kind == MetaInvocationClaimKind.Conflict)
-        {
-            return new MetaInvocationExecutionResult(
-                StatusCodes.Status409Conflict,
-                Error: "Idempotency-Key was already used for a different request.");
-        }
-
-        if (claim.Kind == MetaInvocationClaimKind.Existing)
-        {
-            var statusCode = claim.Record.Status switch
-            {
-                MetaInvocationStatus.Running => StatusCodes.Status202Accepted,
-                MetaInvocationStatus.Completed => StatusCodes.Status200OK,
-                MetaInvocationStatus.Uncertain => StatusCodes.Status409Conflict,
-                _ => throw new InvalidOperationException($"Unsupported meta invocation status '{claim.Record.Status}'.")
-            };
-            return new MetaInvocationExecutionResult(statusCode, ToResponse(claim.Record));
-        }
-
-        var executionStarted = false;
         try
         {
-            await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
-            session = await sessionManager.GetOrCreateByIdAsync(
-                session.Id,
-                session.ChannelId,
-                session.SenderId,
-                cancellationToken,
-                session.OwnerAccountId);
-            if (!SessionAccess.CanWrite(session, accountId, isAdmin))
-            {
-                return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
-            }
-
             var authenticatedUserId = session.AuthenticatedUserId;
             string result;
             try
             {
                 using var callerScope = new SessionWriteCaller(accountId, isAdmin).Enter();
                 session.AuthenticatedUserId = accountId;
-                executionStarted = true;
                 result = await agentRuntime.InvokeMetaSkillAsync(session, request.Skill, request.Input, cancellationToken);
             }
             finally
@@ -106,7 +87,7 @@ public sealed class MetaInvocationService(
                 StatusCodes.Status200OK,
                 ToResponse(claim.Record with { Status = MetaInvocationStatus.Completed, Result = result, Error = null }));
         }
-        catch (Exception exception) when (executionStarted)
+        catch (Exception exception)
         {
             var error = exception is OperationCanceledException
                 ? "MetaSkill execution was cancelled; this invocation will not be retried automatically."
@@ -117,11 +98,25 @@ public sealed class MetaInvocationService(
                 StatusCodes.Status409Conflict,
                 ToResponse(claim.Record with { Status = MetaInvocationStatus.Uncertain, Error = error }, result: null));
         }
-        finally
+    }
+
+    private static MetaInvocationExecutionResult Replay(MetaInvocationClaim claim)
+    {
+        if (claim.Kind == MetaInvocationClaimKind.Conflict)
         {
-            if (!executionStarted)
-                await store.ReleaseUnstartedAsync(claim.Record.InvocationId);
+            return new MetaInvocationExecutionResult(
+                StatusCodes.Status409Conflict,
+                Error: "Idempotency-Key was already used for a different request.");
         }
+
+        var statusCode = claim.Record.Status switch
+        {
+            MetaInvocationStatus.Running => StatusCodes.Status202Accepted,
+            MetaInvocationStatus.Completed => StatusCodes.Status200OK,
+            MetaInvocationStatus.Uncertain => StatusCodes.Status409Conflict,
+            _ => throw new InvalidOperationException($"Unsupported meta invocation status '{claim.Record.Status}'.")
+        };
+        return new MetaInvocationExecutionResult(statusCode, ToResponse(claim.Record));
     }
 
     private async Task<bool> TryMarkUncertainAsync(

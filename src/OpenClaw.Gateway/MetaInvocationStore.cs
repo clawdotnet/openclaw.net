@@ -32,10 +32,15 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
     }
 
     public async Task<MetaInvocationClaim> BeginOrGetAsync(
-        string callerId,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken)
+        string callerId, string idempotencyKey, string requestHash, CancellationToken cancellationToken)
+        => (await FindOrClaimAsync(callerId, idempotencyKey, requestHash, create: true, cancellationToken))!;
+
+    internal Task<MetaInvocationClaim?> FindAsync(
+        string callerId, string idempotencyKey, string requestHash, CancellationToken cancellationToken)
+        => FindOrClaimAsync(callerId, idempotencyKey, requestHash, create: false, cancellationToken);
+
+    private async Task<MetaInvocationClaim?> FindOrClaimAsync(
+        string callerId, string idempotencyKey, string requestHash, bool create, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(callerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
@@ -52,7 +57,7 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
             string.Equals(record.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
         if (existingIndex >= 0)
         {
-            if (removed)
+            if (removed && create)
                 await SaveAsync(records, cancellationToken);
 
             var existing = records[existingIndex];
@@ -61,6 +66,9 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
                 : MetaInvocationClaimKind.Conflict;
             return new MetaInvocationClaim(kind, existing);
         }
+
+        if (!create)
+            return null;
 
         var record = new MetaInvocationRecord(
             callerId,
@@ -91,18 +99,6 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         }
 
         return new MetaInvocationClaim(MetaInvocationClaimKind.Started, record);
-    }
-
-    internal async Task ReleaseUnstartedAsync(Guid invocationId)
-    {
-        using var handle = await AcquireLockAsync(CancellationToken.None);
-        var records = await LoadAsync(CancellationToken.None);
-        if (!_activeLeases.ContainsKey(invocationId) ||
-            records.RemoveAll(r => r.InvocationId == invocationId && r.Status == MetaInvocationStatus.Running) != 1)
-            throw new InvalidOperationException("The unstarted invocation claim is no longer owned by this process.");
-
-        await SaveAsync(records, CancellationToken.None);
-        ReleaseInvocationLease(invocationId);
     }
 
     public async Task CompleteAsync(

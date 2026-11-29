@@ -125,7 +125,8 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 Outcome = AutomationRunStatusMapper.DeriveOutcome(automationId, AutomationLifecycleStates.Completed,
                     AutomationVerificationStatuses.Failed, AutomationSignalSeverities.Error),
                 VerificationStatus = AutomationVerificationStatuses.Failed,
-                HealthState = AutomationHealthStates.Degraded,
+                HealthState = AutomationRunStatusMapper.DeriveHealthState(AutomationLifecycleStates.Completed,
+                    AutomationVerificationStatuses.Failed, state.QuarantinedAtUtc),
                 LastCompletedAtUtc = now,
                 VerificationSummary = summary
             }, ct, expectedQueuedRunId: runId);
