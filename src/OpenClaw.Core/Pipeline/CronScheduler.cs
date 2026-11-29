@@ -196,7 +196,10 @@ public sealed class CronScheduler
         };
 
         var dispatch = msg with { CronJobName = jobId, ScheduledDispatchAt = dispatchedAt };
-        await _pipelineChannel.WriteAsync(dispatch, ct);
+        if (_runDispatcher is not null && dispatch.AutomationRunId is not null)
+            await _runDispatcher.EnqueuePreparedAsync(_pipelineChannel, dispatch, ct);
+        else
+            await _pipelineChannel.WriteAsync(dispatch, ct);
         return dispatch;
     }
 

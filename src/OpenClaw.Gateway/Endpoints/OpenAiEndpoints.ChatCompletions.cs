@@ -82,7 +82,7 @@ internal static partial class OpenAiEndpoints
             var sessionKey = stableBinding is null ? $"openai-http:{requestId}" : BuildScopedStableSessionId(stableBinding);
             await using var turnLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionKey, ctx.RequestAborted);
             var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionKey, "openai-http",
-                stableBinding is null ? requestId : requesterKey, ctx.RequestAborted, accountId, sessionLockHeld: true);
+                stableBinding is null ? requestId : requesterKey, ctx.RequestAborted, accountId);
             using var callerScope = new SessionWriteCaller(accountId, caller.IsAdmin).Enter();
             var persistStableSessionOnExit = false;
             ToolApprovalCallback? approvalCallback = null;

@@ -188,7 +188,7 @@ internal sealed class RuntimePulseService : BackgroundService
             _metrics.IncrementPulseRuns();
             var sw = Stopwatch.StartNew();
             await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionId, ct);
-            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "pulse", "runtime-pulse", ct, ownerAccountId: null, sessionLockHeld: true);
+            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "pulse", "runtime-pulse", ct, ownerAccountId: null);
 
             List<ChatTurn>? isolatedHistory = null;
             string? originalModel = null;

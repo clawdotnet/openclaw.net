@@ -42,6 +42,9 @@ public sealed record InboundMessage
     [System.Text.Json.Serialization.JsonIgnore]
     public Sessions.SessionWriteCaller? CrossSessionCaller { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public Sessions.SessionWriteCaller? ContinuationCaller { get; init; }
+
     // Each yield request owns its reply, even when other turns use the same session.
     [System.Text.Json.Serialization.JsonIgnore]
     public TaskCompletionSource<string>? TurnReply { get; init; }
@@ -101,8 +104,6 @@ public sealed record OutboundMessage
     public string? SessionId { get; init; }
     public string? CronJobName { get; init; }
     public string? AutomationRunId { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore]
-    public TaskCompletionSource<DateTimeOffset?>? DeliveryReceipt { get; init; }
     public string? Subject { get; init; }
     public string? ReplyToMessageId { get; init; }
 

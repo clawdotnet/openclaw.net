@@ -65,18 +65,48 @@ public sealed class SessionTurnIsolationTests
         });
         await using var manager = new SessionManager(store, new GatewayConfig
         {
-            MaxConcurrentSessions = 1,
+            MaxConcurrentSessions = 2,
             Tooling = new() { DurableActionJournal = false }
         });
         var resident = await manager.GetOrCreateAsync("test", "first", ct);
+        var unrelated = await manager.GetOrCreateAsync("test", "unrelated", ct);
+        resident.LastActiveAt = DateTimeOffset.UtcNow.AddHours(-1);
         var admission = manager.GetOrCreateAsync("test", "second", ct).AsTask();
         await saving.Task.WaitAsync(ct);
+        Assert.Same(unrelated, await manager.GetOrCreateAsync("test", "unrelated", ct));
         Assert.False(admission.IsCompleted);
         Assert.Same(resident, manager.TryGetActiveById(resident.Id));
         Assert.Null(manager.TryGetActiveById("test:second"));
         finish.SetResult();
         Assert.Equal("test:second", (await admission).Id);
         Assert.Null(manager.TryGetActiveById(resident.Id));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EvictAsync_WhenOneSaveFails_ShouldKeepThatSessionAndEvictAnother(bool sweep)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var store = Substitute.For<IMemoryStore>();
+        store.SaveSessionAsync(Arg.Is<Session>(s => s.SenderId == "bad"), ct)
+            .Returns(_ => ValueTask.FromException(new IOException("save failed")));
+        await using var manager = new SessionManager(store, new GatewayConfig
+        {
+            MaxConcurrentSessions = 2, SessionTimeoutMinutes = 1,
+            Tooling = new() { DurableActionJournal = false }
+        });
+        var bad = await manager.GetOrCreateAsync("test", "bad", ct);
+        var good = await manager.GetOrCreateAsync("test", "good", ct);
+        bad.LastActiveAt = DateTimeOffset.UtcNow.AddHours(-2);
+        good.LastActiveAt = DateTimeOffset.UtcNow.AddHours(-1);
+        if (sweep)
+            Assert.Equal(1, await manager.SweepExpiredActiveSessionsAsync(ct));
+        else
+            await manager.GetOrCreateAsync("test", "new", ct);
+        Assert.Same(bad, manager.TryGetActiveById(bad.Id));
+        Assert.Equal(SessionState.Active, bad.State);
+        Assert.Null(manager.TryGetActiveById(good.Id));
     }
 
     [Theory]
@@ -120,6 +150,7 @@ public sealed class SessionTurnIsolationTests
         Assert.True(pipeline.InboundReader.TryRead(out var b));
         Assert.Equal(caller, a.CrossSessionCaller);
         Assert.NotEqual(a.MessageId, b.MessageId);
+        Assert.False(a.RequestCancellation.CanBeCanceled);
         target.History.Add(new ChatTurn { Role = "assistant", Content = "unrelated" });
         b.TurnReply!.SetResult("second turn");
         Assert.EndsWith("second turn", await second);
@@ -142,6 +173,21 @@ public sealed class SessionTurnIsolationTests
         };
         Assert.True(TurnIdentity.Apply(target, message));
         Assert.Null(target.AuthenticatedUserId);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("original")]
+    public void Apply_WhenContinuationFollowsAnotherWriter_ShouldRestoreOriginatingIdentity(string? account)
+    {
+        var session = new Session { Id = "thread", ChannelId = "test", SenderId = "user", AuthenticatedUserId = "later" };
+        var continuation = new InboundMessage
+        {
+            ChannelId = "test", SenderId = "user", Text = "continue", IsSystem = true,
+            ContinuationCaller = new SessionWriteCaller(account, false)
+        };
+        Assert.True(TurnIdentity.Apply(session, continuation));
+        Assert.Equal(account, session.AuthenticatedUserId);
     }
 
     [Theory]

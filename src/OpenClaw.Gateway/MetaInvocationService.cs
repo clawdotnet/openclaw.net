@@ -53,6 +53,7 @@ public sealed class MetaInvocationService(
             return new MetaInvocationExecutionResult(statusCode, ToResponse(claim.Record));
         }
 
+        var executionStarted = false;
         try
         {
             await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
@@ -61,16 +62,10 @@ public sealed class MetaInvocationService(
                 session.ChannelId,
                 session.SenderId,
                 cancellationToken,
-                session.OwnerAccountId, sessionLockHeld: true);
+                session.OwnerAccountId);
             if (!SessionAccess.CanWrite(session, accountId, isAdmin))
             {
-                const string denied = "Session ownership changed before invocation execution.";
-                var error = await TryMarkUncertainAsync(callerId, idempotencyKey, denied, claim.Record.InvocationId)
-                    ? denied
-                    : $"{denied} Invocation state could not be persisted.";
-                return new MetaInvocationExecutionResult(
-                    StatusCodes.Status409Conflict,
-                    ToResponse(claim.Record with { Status = MetaInvocationStatus.Uncertain, Error = error }, result: null));
+                return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
             }
 
             var authenticatedUserId = session.AuthenticatedUserId;
@@ -79,6 +74,7 @@ public sealed class MetaInvocationService(
             {
                 using var callerScope = new SessionWriteCaller(accountId, isAdmin).Enter();
                 session.AuthenticatedUserId = accountId;
+                executionStarted = true;
                 result = await agentRuntime.InvokeMetaSkillAsync(session, request.Skill, request.Input, cancellationToken);
             }
             finally
@@ -110,7 +106,7 @@ public sealed class MetaInvocationService(
                 StatusCodes.Status200OK,
                 ToResponse(claim.Record with { Status = MetaInvocationStatus.Completed, Result = result, Error = null }));
         }
-        catch (Exception exception)
+        catch (Exception exception) when (executionStarted)
         {
             var error = exception is OperationCanceledException
                 ? "MetaSkill execution was cancelled; this invocation will not be retried automatically."
@@ -120,6 +116,11 @@ public sealed class MetaInvocationService(
             return new MetaInvocationExecutionResult(
                 StatusCodes.Status409Conflict,
                 ToResponse(claim.Record with { Status = MetaInvocationStatus.Uncertain, Error = error }, result: null));
+        }
+        finally
+        {
+            if (!executionStarted)
+                await store.ReleaseUnstartedAsync(claim.Record.InvocationId);
         }
     }
 

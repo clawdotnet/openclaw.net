@@ -31,7 +31,7 @@ internal sealed class OpenClawA2AExecutionBridge : IOpenClawA2AExecutionBridge
             request.ChannelId,
             request.SenderId,
             cancellationToken,
-            A2ACallerContext.AccountId, sessionLockHeld: true);
+            A2ACallerContext.AccountId);
 
 
         // A2A task ids can name an existing session, so apply the same ownership rule as the other surfaces.

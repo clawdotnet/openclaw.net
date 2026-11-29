@@ -93,6 +93,18 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         return new MetaInvocationClaim(MetaInvocationClaimKind.Started, record);
     }
 
+    internal async Task ReleaseUnstartedAsync(Guid invocationId)
+    {
+        using var handle = await AcquireLockAsync(CancellationToken.None);
+        var records = await LoadAsync(CancellationToken.None);
+        if (!_activeLeases.ContainsKey(invocationId) ||
+            records.RemoveAll(r => r.InvocationId == invocationId && r.Status == MetaInvocationStatus.Running) != 1)
+            throw new InvalidOperationException("The unstarted invocation claim is no longer owned by this process.");
+
+        await SaveAsync(records, CancellationToken.None);
+        ReleaseInvocationLease(invocationId);
+    }
+
     public async Task CompleteAsync(
         string callerId,
         string idempotencyKey,

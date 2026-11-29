@@ -84,7 +84,7 @@ internal static class AppsEndpoints
                 : requestedSessionId!;
             var caller = EndpointHelpers.ResolveCaller(ctx, startup);
             await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionId, ct);
-            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "apps", sessionId, ct, caller.AccountId, sessionLockHeld: true);
+            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "apps", sessionId, ct, caller.AccountId);
 
             // One turn at a time per session, as on the other surfaces: a second request waits for the first to finish.
             if (!SessionAccess.CanWrite(session, caller.AccountId, caller.IsAdmin))

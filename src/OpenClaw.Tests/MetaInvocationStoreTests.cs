@@ -1,3 +1,9 @@
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using OpenClaw.Agent;
+using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Models;
+using OpenClaw.Core.Sessions;
 using OpenClaw.Gateway;
 using OpenClaw.Gateway.Models;
 using Xunit;
@@ -6,6 +12,40 @@ namespace OpenClaw.Tests;
 
 public sealed class MetaInvocationStoreTests
 {
+    [Fact]
+    public async Task InvokeAsync_WhenAdmissionFails_ShouldAllowRetryWithTheSameKey()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var path = CreateStoragePath();
+        try
+        {
+            using var claims = new MetaInvocationStore(path, 30);
+            var memory = Substitute.For<IMemoryStore>();
+            var session = new Session { Id = "target", ChannelId = "test", SenderId = "user" };
+            memory.GetSessionAsync(session.Id, ct).Returns(session);
+            await using var sessions = new SessionManager(memory, new GatewayConfig
+            {
+                MaxConcurrentSessions = 1, Tooling = new() { DurableActionJournal = false }
+            });
+            var busy = await sessions.GetOrCreateAsync("test", "busy", ct);
+            var runtime = Substitute.For<IAgentRuntime>();
+            runtime.InvokeMetaSkillAsync(session, "skill", "input", ct).Returns("done");
+            var service = new MetaInvocationService(claims, sessions, runtime, NullLogger<MetaInvocationService>.Instance);
+            var request = new MetaSkillInvocationRequest("skill", "input", session.Id);
+            await using (await sessions.AcquireSessionLockAsync(busy.Id, ct))
+                await Assert.ThrowsAsync<InvalidOperationException>(() => service.InvokeAsync("caller", null, false, "key", request, ct));
+
+            var retry = await service.InvokeAsync("caller", null, false, "key", request, ct);
+            Assert.Equal(200, retry.StatusCode);
+            Assert.Equal("done", retry.Response!.Result);
+            await runtime.Received(1).InvokeMetaSkillAsync(session, "skill", "input", ct);
+        }
+        finally
+        {
+            Directory.Delete(path, recursive: true);
+        }
+    }
+
     [Fact]
     public async Task BeginOrGetAsync_WhenKeyAndRequestMatch_ShouldReturnExistingRecord()
     {

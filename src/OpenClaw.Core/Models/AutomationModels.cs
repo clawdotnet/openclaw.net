@@ -80,7 +80,7 @@ public sealed class AutomationDefinition
     public DateTimeOffset UpdatedAtUtc { get; init; } = DateTimeOffset.UtcNow;
 }
 
-public sealed class AutomationRunState
+public sealed record AutomationRunState
 {
     public required string AutomationId { get; init; }
     public string Outcome { get; init; } = "never";

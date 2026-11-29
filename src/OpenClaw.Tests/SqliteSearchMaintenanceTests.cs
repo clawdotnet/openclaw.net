@@ -8,7 +8,7 @@ namespace OpenClaw.Tests;
 public sealed class SqliteSearchMaintenanceTests : IDisposable
 {
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory();
-    private string Database => Path.Combine(_root.FullName, "memory.db");
+    private string Database => Path.Join(_root.FullName, "memory.db");
 
     [Theory]
     [InlineData(false)]
@@ -20,7 +20,7 @@ public sealed class SqliteSearchMaintenanceTests : IDisposable
         {
             using var old = new SqliteMemoryStore(Database, false);
             await old.SaveNoteAsync("memo", "original", ct);
-            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
             connection.Open();
             using var cmd = connection.CreateCommand();
             cmd.CommandText = """
@@ -105,9 +105,29 @@ public sealed class SqliteSearchMaintenanceTests : IDisposable
         Assert.Empty((await store.SearchSessionsAsync(new() { Text = "outside", FromUtc = now.AddHours(-1) }, ct)).Items);
     }
 
+    [Fact]
+    public async Task SearchSessionsAsync_WhenLegacyIndexCannotBeMigrated_ShouldKeepSessionAndNoteStorageUsable()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString()))
+        {
+            connection.Open();
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "CREATE TABLE notes_fts(incompatible TEXT);";
+            cmd.ExecuteNonQuery();
+        }
+        using var store = new SqliteMemoryStore(Database, true);
+        await store.SaveNoteAsync("memo", "fallback", ct);
+        await store.SaveSessionAsync(CreateSession("one", "fallback"), ct);
+        Assert.Single(await store.SearchNotesAsync("fallback", null, 5, ct));
+        Assert.Single((await store.SearchSessionsAsync(new() { Text = "fallback", ChannelId = "TEST", SenderId = "USER" }, ct)).Items);
+        Assert.Empty((await store.SearchSessionsAsync(new() { Text = "fallback", SenderId = "other" }, ct)).Items);
+        await store.DeleteSessionAsync("one", ct);
+    }
+
     private long ReadFirstRowId()
     {
-        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database }.ToString());
+        using var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = Database, Pooling = false }.ToString());
         connection.Open();
         using var cmd = connection.CreateCommand();
         cmd.CommandText = "SELECT rowid FROM session_turns_fts WHERE session_id = 'thread' AND content = 'original';";

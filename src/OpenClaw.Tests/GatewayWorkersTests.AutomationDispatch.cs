@@ -104,22 +104,24 @@ public sealed partial class GatewayWorkersTests
             Assert.Equal("recipient", outbound.RecipientId);
             Assert.Equal(id, outbound.CronJobName);
             Assert.NotNull(outbound.AutomationRunId);
-            var running = await automations.GetRunStateAsync(id, ct);
-            Assert.Equal(AutomationLifecycleStates.Running, running!.LifecycleState);
-            Assert.Null(running.LastDeliveredAtUtc);
-            if (accepted)
-                finishSend.SetResult();
-            else
-                finishSend.SetException(new InvalidOperationException("declined"));
-
-            // Obtaining the turn lock also waits for final status persistence and marker release.
+            // The turn completes and releases its lease while the channel is still blocked.
             await using (await sessions.AcquireSessionLockAsync(thread.Id, ct))
             {
                 var record = await automations.GetRunRecordAsync(id, outbound.AutomationRunId, ct);
                 Assert.Equal(AutomationLifecycleStates.Completed, record!.LifecycleState);
-                Assert.Equal(accepted, record.LastDeliveredAtUtc.HasValue);
+                Assert.Null(record.LastDeliveredAtUtc);
                 Assert.Equal(3, record.InputTokens);
                 Assert.Equal(2, record.OutputTokens);
+            }
+            if (accepted)
+            {
+                finishSend.SetResult();
+                while ((await automations.GetRunRecordAsync(id, outbound.AutomationRunId, ct))!.LastDeliveredAtUtc is null)
+                    await Task.Delay(10, ct);
+            }
+            else
+            {
+                finishSend.SetException(new InvalidOperationException("declined"));
             }
 
             var context = new ToolExecutionContext { Session = thread, TurnContext = new() };
@@ -148,12 +150,19 @@ public sealed partial class GatewayWorkersTests
             Assert.Equal(SessionAccess.DeniedMessage, await declined.Task.WaitAsync(ct));
             Assert.Equal(0, owned.TotalInputTokens);
 
+            await WaitForAsync(() => deliveries.Count == 2, TimeSpan.FromSeconds(5), "Manual report was not sent.");
+            Assert.Equal(accepted, (await automations.GetRunRecordAsync(id, outbound.AutomationRunId, ct))!.LastDeliveredAtUtc.HasValue);
             await using var finished = await sessions.AcquireSessionLockAsync(thread.Id, ct);
             var manualDelivery = Assert.Single(deliveries, item => item.AutomationRunId != outbound.AutomationRunId);
             Assert.Equal(outbound.ChannelId, manualDelivery.ChannelId);
             Assert.Equal(outbound.RecipientId, manualDelivery.RecipientId);
             Assert.Equal(outbound.Subject, manualDelivery.Subject);
             Assert.Equal(outbound.SessionId, manualDelivery.SessionId);
+            if (accepted)
+            {
+                while ((await automations.GetRunRecordAsync(id, manualDelivery.AutomationRunId!, ct))?.LastDeliveredAtUtc is null)
+                    await Task.Delay(10, ct);
+            }
         }
         finally
         {

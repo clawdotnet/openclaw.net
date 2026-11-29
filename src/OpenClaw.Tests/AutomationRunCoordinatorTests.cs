@@ -261,6 +261,73 @@ public sealed class AutomationRunCoordinatorTests
         Assert.Equal(AutomationHealthStates.Degraded, updated.HealthState);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task EnqueuePreparedAsync_WhenHandoffFails_ShouldFinalizePreparedRun(bool cancelled)
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var harness = CreateHarness();
+        var dispatcher = harness.Coordinator;
+        var dispatch = await dispatcher.PrepareDispatchAsync(new()
+        {
+            AutomationId = "report", ChannelId = "test", SessionId = "test", SenderId = "user", Prompt = "report"
+        }, ct);
+        var queue = System.Threading.Channels.Channel.CreateBounded<InboundMessage>(1);
+        if (cancelled)
+            Assert.True(queue.Writer.TryWrite(dispatch!));
+        else
+            queue.Writer.Complete();
+
+        if (cancelled)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                dispatcher.EnqueuePreparedAsync(queue.Writer, dispatch!, new CancellationToken(true)).AsTask());
+        else
+            await Assert.ThrowsAsync<System.Threading.Channels.ChannelClosedException>(() =>
+                dispatcher.EnqueuePreparedAsync(queue.Writer, dispatch!, ct).AsTask());
+
+        var state = await harness.Store.GetRunStateAsync("report", ct);
+        var record = await harness.Store.GetRunRecordAsync("report", dispatch!.AutomationRunId!, ct);
+        Assert.Equal(AutomationLifecycleStates.Completed, state!.LifecycleState);
+        Assert.Equal(AutomationVerificationStatuses.Failed, record!.VerificationStatus);
+        Assert.Equal(state.LastCompletedAtUtc, record.CompletedAtUtc);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RecordDeliveryAsync_WhenEarlierRunDeliversLate_ShouldPreserveLatestRunAndAggregateTimestamp(bool sqlite)
+    {
+        using var harness = CreateHarness();
+        using var sql = sqlite ? new SqliteFeatureStore(Path.Join(harness.Root, "features.db")) : null;
+        IAutomationStore store = sqlite ? sql! : harness.Store;
+        var ct = TestContext.Current.CancellationToken;
+        var delivered = DateTimeOffset.UtcNow;
+        var current = new AutomationRunState { AutomationId = "report", LastRunId = "two" };
+        await store.SaveRunStateAsync(current, ct);
+        foreach (var runId in new[] { "one", "two" })
+            await store.SaveRunRecordAsync(new() { AutomationId = "report", RunId = runId }, ct);
+        await store.RecordDeliveryAsync("report", "one", delivered, ct);
+        await store.SaveRunStateAsync(current with { LifecycleState = AutomationLifecycleStates.Completed }, ct);
+        await store.SaveRunStateAsync(current with { LastRunId = "one" }, ct, expectedQueuedRunId: "one");
+        var persisted = await store.GetRunStateAsync("report", ct);
+        Assert.Equal(delivered, persisted!.LastDeliveredAtUtc);
+        Assert.Equal("two", persisted.LastRunId);
+        Assert.Equal(delivered, (await store.GetRunRecordAsync("report", "one", ct))!.LastDeliveredAtUtc);
+        Assert.Null((await store.GetRunRecordAsync("report", "two", ct))!.LastDeliveredAtUtc);
+    }
+
+    [Fact]
+    public void MapHeartbeatState_WhenLegacyStatusOverlapsStuckRun_ShouldUseOnlyTheOverlay()
+    {
+        var state = new AutomationRunState
+        {
+            AutomationId = "heartbeat.default", LastRunId = "new", LifecycleState = AutomationLifecycleStates.Stuck
+        };
+        var legacy = new HeartbeatRunStatusDto { LastDeliveredAtUtc = DateTimeOffset.UtcNow, Outcome = "alert" };
+        Assert.Same(state, AutomationRunStatusMapper.MapHeartbeatState(legacy, state));
+    }
+
     private static CoordinatorHarness CreateHarness()
     {
         var root = Path.Combine(Path.GetTempPath(), "openclaw-run-coordinator-tests", Guid.NewGuid().ToString("N"));

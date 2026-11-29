@@ -56,6 +56,7 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 existingState?.QuarantinedAtUtc),
             LastRunAtUtc = now,
             LastCompletedAtUtc = existingState?.LastCompletedAtUtc,
+            LastDeliveredAtUtc = existingState?.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = existingState?.LastVerifiedSuccessAtUtc,
             QuarantinedAtUtc = existingState?.QuarantinedAtUtc,
             NextRetryAtUtc = null,
@@ -109,6 +110,36 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
         };
     }
 
+    public async ValueTask MarkDispatchFailedAsync(InboundMessage dispatch, CancellationToken ct)
+    {
+        var automationId = dispatch.CronJobName!;
+        var runId = dispatch.AutomationRunId!;
+        const string summary = "The run could not be queued for execution.";
+        var now = DateTimeOffset.UtcNow;
+        var state = await _store.GetRunStateAsync(automationId, ct);
+        if (state?.LastRunId == runId && state.LifecycleState == AutomationLifecycleStates.Queued)
+        {
+            await _store.SaveRunStateAsync(state with
+            {
+                LifecycleState = AutomationLifecycleStates.Completed,
+                Outcome = AutomationRunStatusMapper.DeriveOutcome(automationId, AutomationLifecycleStates.Completed,
+                    AutomationVerificationStatuses.Failed, AutomationSignalSeverities.Error),
+                VerificationStatus = AutomationVerificationStatuses.Failed,
+                HealthState = AutomationHealthStates.Degraded,
+                LastCompletedAtUtc = now,
+                VerificationSummary = summary
+            }, ct, expectedQueuedRunId: runId);
+        }
+        if (await _store.GetRunRecordAsync(automationId, runId, ct) is { } record)
+            await _store.SaveRunRecordAsync(record with
+            {
+                LifecycleState = AutomationLifecycleStates.Completed,
+                CompletedAtUtc = now,
+                VerificationStatus = AutomationVerificationStatuses.Failed,
+                VerificationSummary = summary
+            }, ct);
+    }
+
     public ValueTask<IReadOnlyList<AutomationRunRecord>> ListRunRecordsAsync(string automationId, int limit, CancellationToken ct)
         => _store.ListRunRecordsAsync(automationId, limit, ct);
 
@@ -137,6 +168,7 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 existing?.QuarantinedAtUtc),
             LastRunAtUtc = existing?.LastRunAtUtc ?? DateTimeOffset.UtcNow,
             LastCompletedAtUtc = existing?.LastCompletedAtUtc,
+            LastDeliveredAtUtc = existing?.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = existing?.LastVerifiedSuccessAtUtc,
             QuarantinedAtUtc = existing?.QuarantinedAtUtc,
             NextRetryAtUtc = null,
@@ -273,7 +305,7 @@ internal sealed class AutomationRunCoordinator : IAutomationRunDispatcher
                 quarantinedAtUtc),
             LastRunAtUtc = existing?.LastRunAtUtc ?? now,
             LastCompletedAtUtc = completion.LifecycleState is AutomationLifecycleStates.Completed or AutomationLifecycleStates.Stuck ? now : existing?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = completion.LastDeliveredAtUtc,
+            LastDeliveredAtUtc = completion.LastDeliveredAtUtc ?? existing?.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = string.Equals(verificationStatus, AutomationVerificationStatuses.Verified, StringComparison.OrdinalIgnoreCase)
                 ? now
                 : existing?.LastVerifiedSuccessAtUtc,

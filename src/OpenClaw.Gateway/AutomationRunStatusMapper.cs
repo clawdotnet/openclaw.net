@@ -136,8 +136,7 @@ internal static class AutomationRunStatusMapper
 
     public static AutomationRunState MapHeartbeatState(HeartbeatRunStatusDto status, AutomationRunState? overlay = null)
     {
-        if (overlay?.LastRunId is { } latest && !string.Equals(latest, status.RunId, StringComparison.Ordinal) &&
-            (status.RunId is not null || overlay.LifecycleState is AutomationLifecycleStates.Queued or AutomationLifecycleStates.Running))
+        if (overlay?.LastRunId is { } latest && !string.Equals(latest, status.RunId, StringComparison.Ordinal))
             return overlay;
 
         var verificationStatus = status.Outcome switch
@@ -172,7 +171,8 @@ internal static class AutomationRunStatusMapper
             LastCompletedAtUtc = string.Equals(lifecycleState, AutomationLifecycleStates.Completed, StringComparison.OrdinalIgnoreCase)
                 ? (overlay?.LastCompletedAtUtc ?? status.LastRunAtUtc)
                 : overlay?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = status.LastDeliveredAtUtc,
+            LastDeliveredAtUtc = overlay?.LastDeliveredAtUtc is { } last && !(status.LastDeliveredAtUtc >= last)
+                ? last : status.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = string.Equals(verificationStatus, AutomationVerificationStatuses.Verified, StringComparison.OrdinalIgnoreCase)
                 ? (overlay?.LastVerifiedSuccessAtUtc ?? status.LastRunAtUtc)
                 : overlay?.LastVerifiedSuccessAtUtc,

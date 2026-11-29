@@ -13,7 +13,7 @@ internal static class TurnIdentity
     public static bool Apply(Session session, InboundMessage message)
     {
         string? identity;
-        if (message.CrossSessionCaller is { } caller)
+        if ((message.CrossSessionCaller ?? message.ContinuationCaller) is { } caller)
             identity = caller.AccountId;
         else if (!string.IsNullOrWhiteSpace(message.AuthenticatedUserId))
             identity = message.AuthenticatedUserId;

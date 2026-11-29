@@ -29,14 +29,14 @@ The manager's public surface that matters for the lifecycle:
 
 | Method | Purpose | File ref |
 | --- | --- | --- |
-| `GetOrCreateAsync(channelId, senderId, ct)` | Default admission path. Key = `channelId:senderId`. | [line 45](../src/OpenClaw.Core/Sessions/SessionManager.cs#L45) |
-| `GetOrCreateByIdAsync(sessionId, channelId, senderId, ct)` | Admission with an explicit ID. Used by `sessions_spawn`, cron, webhooks. | [line 55](../src/OpenClaw.Core/Sessions/SessionManager.cs#L55) |
-| `TryGetActiveById(sessionId)` | Direct lookup in the active session dictionary. | [line 273](../src/OpenClaw.Core/Sessions/SessionManager.cs#L273) |
-| `LoadAsync(sessionId, ct)` | Active cache with store fallback. | [line 297](../src/OpenClaw.Core/Sessions/SessionManager.cs#L297) |
-| `ListActiveAsync(ct)` | Snapshot of the active set (used by `sessions list`). | [line 255](../src/OpenClaw.Core/Sessions/SessionManager.cs#L255) |
-| `PersistAsync(session, ct)` | Save to store with retry/backoff (3 attempts, exponential). | [line 132](../src/OpenClaw.Core/Sessions/SessionManager.cs#L132) |
-| `RemoveActive(sessionId)` | Evict from the active cache; session remains in the store. | [line 309](../src/OpenClaw.Core/Sessions/SessionManager.cs#L309) |
-| `SweepExpiredActiveSessions()` | Persist and evict idle sessions whose turn lock is available. | [line 338](../src/OpenClaw.Core/Sessions/SessionManager.cs#L338) |
+| `GetOrCreateAsync(channelId, senderId, ct)` | Default admission path. Key = `channelId:senderId`. | [line 48](../src/OpenClaw.Core/Sessions/SessionManager.cs#L48) |
+| `GetOrCreateByIdAsync(sessionId, channelId, senderId, ct)` | Admission with an explicit ID. Used by `sessions_spawn`, cron, webhooks. | [line 58](../src/OpenClaw.Core/Sessions/SessionManager.cs#L58) |
+| `TryGetActiveById(sessionId)` | Direct lookup in the active session dictionary. | [line 245](../src/OpenClaw.Core/Sessions/SessionManager.cs#L245) |
+| `LoadAsync(sessionId, ct)` | Active cache with store fallback. | [line 262](../src/OpenClaw.Core/Sessions/SessionManager.cs#L262) |
+| `ListActiveAsync(ct)` | Snapshot of the active set (used by `sessions list`). | [line 227](../src/OpenClaw.Core/Sessions/SessionManager.cs#L227) |
+| `PersistAsync(session, ct)` | Save to store with retry/backoff (3 attempts, exponential). | [line 103](../src/OpenClaw.Core/Sessions/SessionManager.cs#L103) |
+| `RemoveActive(sessionId)` | Evict from the active cache; session remains in the store. | [line 274](../src/OpenClaw.Core/Sessions/SessionManager.cs#L274) |
+| `SweepExpiredActiveSessionsAsync(ct)` | Persist and evict idle sessions whose turn lock is available. | [line 306](../src/OpenClaw.Core/Sessions/SessionManager.cs#L306) |
 | `EnsureCapacityForAdmissionAsync` | At capacity, persist and evict the least recently active available session. | [SessionManager](../src/OpenClaw.Core/Sessions/SessionManager.cs) |
 
 ## Lifecycle, step by step
@@ -74,7 +74,7 @@ Use when the parent does not need the child's reply to continue its own turn.
 Gateway tool defined in [src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs).
 
 - **Args**: `session_id` (required), `message` (required), `timeout_seconds` (default 60, clamped 5–300).
-- Queues a turn for the target session and waits for that request's reply. The timeout covers queueing and execution. Yielding to the current session is rejected.
+- Queues a turn for the target session and waits for that request's reply. The timeout bounds the caller's wait for queue admission and the reply. Once queued, the target turn continues if the caller times out or cancels. Yielding to the current session is rejected.
 - **Returns**: the target's assistant reply, or a timeout message.
 
 This is effectively a synchronous RPC between two sessions on top of the same async message pipeline.

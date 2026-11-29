@@ -200,6 +200,9 @@ internal sealed class GatewayAutomationService
     public ValueTask MarkRunRunningAsync(AutomationDefinition automation, InboundMessage message, CancellationToken ct)
         => _runCoordinator.MarkRunningAsync(automation, message, ct);
 
+    public ValueTask RecordDeliveryAsync(string automationId, string runId, DateTimeOffset deliveredAt, CancellationToken ct)
+        => _store.RecordDeliveryAsync(automationId, runId, deliveredAt, ct);
+
     public Task FinalizeRunAsync(
         AutomationDefinition automation,
         InboundMessage message,
@@ -669,8 +672,7 @@ internal sealed class GatewayAutomationService
         if (dispatch is null)
             return RunNowResult.Quarantined;
 
-        if (!pipeline.InboundWriter.TryWrite(dispatch))
-            await pipeline.InboundWriter.WriteAsync(dispatch, ct);
+        await _runCoordinator.EnqueuePreparedAsync(pipeline.InboundWriter, dispatch, ct);
 
         return new RunNowResult
         {

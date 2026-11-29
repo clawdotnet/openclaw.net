@@ -16,7 +16,8 @@ internal sealed class GatewayOutboundDeliveryWorker
         int workerCount,
         MessagePipeline pipeline,
         IReadOnlyDictionary<string, IChannelAdapter> channelAdapters,
-        HeartbeatService heartbeatService)
+        HeartbeatService heartbeatService,
+        GatewayAutomationService? automations = null)
     {
         for (var j = 0; j < workerCount; j++)
         {
@@ -29,16 +30,16 @@ internal sealed class GatewayOutboundDeliveryWorker
                         if (!channelAdapters.TryGetValue(outbound.ChannelId, out var adapter))
                         {
                             logger.LogWarning("Unknown channel {ChannelId} for outbound message to {RecipientId}", outbound.ChannelId, outbound.RecipientId);
-                            outbound.DeliveryReceipt?.TrySetResult(null);
                             continue;
                         }
 
-                        DateTimeOffset? deliveredAt = null;
                         try
                         {
-                            if (await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping))
-                                deliveredAt = DateTimeOffset.UtcNow;
-                            if (deliveredAt.HasValue && heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
+                            if (!await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping))
+                                continue;
+
+                            var deliveredAt = DateTimeOffset.UtcNow;
+                            if (heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
                             {
                                 try
                                 {
@@ -50,14 +51,16 @@ internal sealed class GatewayOutboundDeliveryWorker
                                         "Failed to persist heartbeat delivery for session {SessionId}", outbound.SessionId);
                                 }
                             }
+                            if (automations is not null && outbound.CronJobName is { } automationId && outbound.AutomationRunId is { } runId)
+                                await automations.RecordDeliveryAsync(automationId, runId, deliveredAt, CancellationToken.None);
                         }
                         catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
                         {
                             return;
                         }
-                        finally
+                        catch (Exception ex)
                         {
-                            outbound.DeliveryReceipt?.TrySetResult(deliveredAt);
+                            logger.LogError(ex, "Failed to persist confirmed delivery for run {RunId}", outbound.AutomationRunId);
                         }
                     }
                 }

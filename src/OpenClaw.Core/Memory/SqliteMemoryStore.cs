@@ -108,9 +108,12 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
                 InitializeSearchIndex(conn);
                 _ftsEnabled = _enableFtsRequested;
             }
-            catch (SqliteException ex) when (ex.Message.Contains("no such module: fts5", StringComparison.OrdinalIgnoreCase))
+            catch (SqliteException ex)
             {
-                _logger?.LogWarning("SQLite full-text search is unavailable. Using transcript search.");
+                _logger?.LogWarning(ex, "SQLite full-text search initialization failed. Using transcript search.");
+                // Avoid another write-lock timeout when a different process owns the database.
+                if (ex.SqliteErrorCode is not (5 or 6))
+                    TryDetachSearchTriggers(conn);
             }
         }
 
@@ -126,6 +129,30 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             {
                 // Column already exists — safe to ignore
             }
+        }
+    }
+
+    private void TryDetachSearchTriggers(SqliteConnection conn)
+    {
+        // A rolled-back migration can leave triggers that reference an unavailable index.
+        try
+        {
+            using var tx = conn.BeginTransaction();
+            using var cmd = conn.CreateCommand();
+            cmd.Transaction = tx;
+            cmd.CommandText = """
+                DROP TRIGGER IF EXISTS notes_ai;
+                DROP TRIGGER IF EXISTS notes_ad;
+                DROP TRIGGER IF EXISTS notes_au;
+                DROP TRIGGER IF EXISTS notes_au_v2;
+                DROP TRIGGER IF EXISTS sessions_delete_search_rows;
+                """;
+            cmd.ExecuteNonQuery();
+            tx.Commit();
+        }
+        catch (SqliteException ex)
+        {
+            _logger?.LogWarning(ex, "Could not detach SQLite search triggers. Writes using the damaged index may fail.");
         }
     }
 
@@ -164,6 +191,12 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
             cmd.ExecuteNonQuery();
         }
 
+        cmd.CommandText = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name = 'sessions_delete_search_rows');";
+        if ((long)cmd.ExecuteScalar()! == 0)
+        {
+            cmd.CommandText = "DELETE FROM session_turns_fts WHERE session_id NOT IN (SELECT id FROM sessions);";
+            cmd.ExecuteNonQuery();
+        }
         cmd.CommandText = """
             CREATE TRIGGER IF NOT EXISTS sessions_delete_search_rows AFTER DELETE ON sessions BEGIN
               DELETE FROM session_turns_fts WHERE session_id = old.id;
@@ -194,7 +227,10 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         tx.Commit();
     }
 
-    public async IAsyncEnumerable<Session> ReadSnapshotsAsync(DateTimeOffset? since,
+    public IAsyncEnumerable<Session> ReadSnapshotsAsync(DateTimeOffset? since, CancellationToken ct)
+        => ReadSnapshotsAsync(since, null, ct);
+
+    private async IAsyncEnumerable<Session> ReadSnapshotsAsync(DateTimeOffset? since, SessionSearchQuery? filter,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)
     {
         await using var connection = new SqliteConnection(ConnectionString);
@@ -202,6 +238,18 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         await using var command = connection.CreateCommand();
         command.CommandText = since is null ? "SELECT json FROM sessions;" : "SELECT json FROM sessions WHERE updated_at >= $since;";
         if (since is { } cutoff) command.Parameters.AddWithValue("$since", cutoff.ToUnixTimeSeconds());
+        if (!string.IsNullOrWhiteSpace(filter?.ChannelId) || !string.IsNullOrWhiteSpace(filter?.SenderId))
+        {
+            connection.CreateCollation("ORDINAL_NOCASE", StringComparer.OrdinalIgnoreCase.Compare);
+            command.CommandText = """
+                SELECT json FROM sessions WHERE CASE WHEN json_valid(json) THEN
+                  ($channel IS NULL OR json_extract(json, '$.channelId') = $channel COLLATE ORDINAL_NOCASE)
+                  AND ($sender IS NULL OR json_extract(json, '$.senderId') = $sender COLLATE ORDINAL_NOCASE)
+                END;
+                """;
+            command.Parameters.AddWithValue("$channel", string.IsNullOrWhiteSpace(filter.ChannelId) ? DBNull.Value : filter.ChannelId);
+            command.Parameters.AddWithValue("$sender", string.IsNullOrWhiteSpace(filter.SenderId) ? DBNull.Value : filter.SenderId);
+        }
         await using var reader = await command.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
@@ -1404,12 +1452,8 @@ public sealed class SqliteMemoryStore : IMemoryStore, ISessionSnapshotSource, IM
         var limit = Math.Clamp(query.Limit, 1, 200);
         var best = new PriorityQueue<SessionSearchHit, (float Score, long Time, long Order)>();
         long sequence = 0;
-        await foreach (var session in ReadSnapshotsAsync(null, ct))
+        await foreach (var session in ReadSnapshotsAsync(null, query, ct))
         {
-            if ((!string.IsNullOrWhiteSpace(query.ChannelId) && !string.Equals(query.ChannelId, session.ChannelId, StringComparison.OrdinalIgnoreCase))
-                || (!string.IsNullOrWhiteSpace(query.SenderId) && !string.Equals(query.SenderId, session.SenderId, StringComparison.OrdinalIgnoreCase)))
-                continue;
-
             foreach (var turn in session.History)
             {
                 ct.ThrowIfCancellationRequested();

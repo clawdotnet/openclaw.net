@@ -24,6 +24,10 @@ internal sealed class GatewaySessionCleanupWorker
 
                     sessionManager.CleanupSessionLocksOnce(DateTimeOffset.UtcNow, TimeSpan.FromHours(2));
                 }
+                catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
+                {
+                    return;
+                }
                 catch (Exception ex)
                 {
                     logger.LogError(ex, "Error during session lock cleanup");

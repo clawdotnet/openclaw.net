@@ -67,7 +67,6 @@ internal sealed class SessionsYieldTool : IToolWithContext
             Text = message,
             MessageId = Guid.NewGuid().ToString("N"),
             TurnReply = reply,
-            RequestCancellation = timeout.Token,
             IsSystem = true,
             CrossSessionCaller = caller,
             AuthenticatedUserId = caller.AccountId,

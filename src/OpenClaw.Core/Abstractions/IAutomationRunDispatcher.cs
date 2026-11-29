@@ -17,5 +17,23 @@ public sealed class AutomationDispatchRequest
 
 public interface IAutomationRunDispatcher
 {
+    ValueTask MarkDispatchFailedAsync(InboundMessage dispatch, CancellationToken ct);
     ValueTask<InboundMessage?> PrepareDispatchAsync(AutomationDispatchRequest request, CancellationToken ct);
+}
+
+public static class AutomationDispatchExtensions
+{
+    public static async ValueTask EnqueuePreparedAsync(this IAutomationRunDispatcher dispatcher,
+        System.Threading.Channels.ChannelWriter<InboundMessage> writer, InboundMessage dispatch, CancellationToken ct)
+    {
+        try
+        {
+            await writer.WriteAsync(dispatch, ct);
+        }
+        catch
+        {
+            await dispatcher.MarkDispatchFailedAsync(dispatch, CancellationToken.None);
+            throw;
+        }
+    }
 }

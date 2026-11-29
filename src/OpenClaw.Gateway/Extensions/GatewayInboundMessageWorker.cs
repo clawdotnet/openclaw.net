@@ -67,6 +67,10 @@ internal sealed class GatewayInboundMessageWorker
                 {
                     while (pipeline.InboundReader.TryRead(out var msg))
                     {
+                        var isHeartbeat = heartbeatService.IsManagedHeartbeatJob(msg.CronJobName);
+                        var hasDispatchRunId = msg.AutomationRunId is not null;
+                        if (isHeartbeat && !hasDispatchRunId)
+                            msg = msg with { AutomationRunId = Guid.NewGuid().ToString("N") };
                         Session? session = null;
                         AutomationDefinition? automation = null;
                         IAsyncDisposable? sessionLock = null;
@@ -76,6 +80,7 @@ internal sealed class GatewayInboundMessageWorker
                         long initialInputTokens = 0;
                         long initialOutputTokens = 0;
                         var automationRetryAttempt = 0;
+                        var automationFinalized = false;
                         var historyCountBefore = 0;
                         var conversationRecipientId = ResolveConversationRecipientId(msg);
                         using var processingCts = CreateProcessingCts(msg.RequestCancellation, lifetime.ApplicationStopping);
@@ -83,11 +88,12 @@ internal sealed class GatewayInboundMessageWorker
 
                         async Task FinalizeAutomationRunAsync(AutomationRunCompletion completion, CancellationToken finalizeCt)
                         {
-                            if (automation is null || automationService is null)
+                            if (automationFinalized || automation is null || automationService is null)
                                 return;
 
                             var contractIdBeforeFinalize = session?.ContractPolicy?.Id;
                             await automationService.FinalizeRunAsync(automation, msg, session, completion, finalizeCt);
+                            automationFinalized = true;
 
                             if (session is not null &&
                                 !string.Equals(contractIdBeforeFinalize, session.ContractPolicy?.Id, StringComparison.Ordinal))
@@ -343,7 +349,7 @@ internal sealed class GatewayInboundMessageWorker
 
                             sessionLock = await sessionManager.AcquireSessionLockAsync(sessionKey, processingCt);
                             session = await sessionManager.GetOrCreateByIdAsync(sessionKey, msg.ChannelId,
-                                conversationRecipientId, processingCt, msg.AuthenticatedUserId, sessionLockHeld: true);
+                                conversationRecipientId, processingCt, msg.AuthenticatedUserId);
                             if (!(msg.CrossSessionCaller?.CanWrite(session) ??
                                 SessionAccess.CanWrite(session, msg.AuthenticatedUserId, msg.AuthenticatedUserIsAdmin)))
                             {
@@ -408,7 +414,7 @@ internal sealed class GatewayInboundMessageWorker
                             if (TurnIdentity.Apply(session, msg))
                                 await sessionManager.PersistAsync(session, processingCt, sessionLockHeld: true);
 
-                            var caller = msg.CrossSessionCaller ?? new SessionWriteCaller(
+                            var caller = msg.CrossSessionCaller ?? msg.ContinuationCaller ?? new SessionWriteCaller(
                                 msg.AuthenticatedUserId ?? (msg.IsSystem ? session.AuthenticatedUserId ?? session.OwnerAccountId : null),
                                 msg.AuthenticatedUserIsAdmin);
                             using var callerScope = caller.Enter();
@@ -911,6 +917,9 @@ internal sealed class GatewayInboundMessageWorker
                                             Text = turnResult.ContinuePrompt ?? "Continue working toward the active goal.",
                                             Type = BackgroundMessageTypes.AutoContinue,
                                             CrossSessionCaller = msg.CrossSessionCaller,
+                                            ContinuationCaller = caller,
+                                            AuthenticatedUserId = caller.AccountId,
+                                            AuthenticatedUserIsAdmin = caller.IsAdmin,
                                             IsSystem = true,
                                             BackgroundRunId = session.BackgroundRun.RunId,
                                             BackgroundContinuationSequence = session.BackgroundRun.ContinuationSequence
@@ -973,10 +982,8 @@ internal sealed class GatewayInboundMessageWorker
                                 var inputTokenDelta = session.TotalInputTokens - initialInputTokens;
                                 var outputTokenDelta = session.TotalOutputTokens - initialOutputTokens;
                                 var suppressHeartbeatDelivery = heartbeatService.ShouldSuppressResult(msg.CronJobName, responseText);
-                                var isHeartbeat = heartbeatService.IsManagedHeartbeatJob(msg.CronJobName);
-                                var deliveryRunId = msg.AutomationRunId ?? (isHeartbeat ? Guid.NewGuid().ToString("N") : null);
                                 if (isHeartbeat)
-                                    heartbeatService.RecordResult(session, responseText, suppressHeartbeatDelivery, inputTokenDelta, outputTokenDelta, deliveryRunId);
+                                    heartbeatService.RecordResult(session, responseText, suppressHeartbeatDelivery, inputTokenDelta, outputTokenDelta, msg.AutomationRunId);
 
                                 if (session.VerboseMode)
                                 {
@@ -1016,27 +1023,6 @@ internal sealed class GatewayInboundMessageWorker
                                 }
 
                                 msg.TurnReply?.TrySetResult(responseText);
-                                TaskCompletionSource<DateTimeOffset?>? deliveryReceipt = null;
-                                if (!suppressHeartbeatDelivery && msg.TurnReply is null)
-                                {
-                                    if (automation is not null)
-                                        deliveryReceipt = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-                                    await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
-                                    {
-                                        ChannelId = msg.ChannelId,
-                                        RecipientId = conversationRecipientId,
-                                        AccountId = msg.AccountId,
-                                        Text = responseText,
-                                        SessionId = session.Id,
-                                        CronJobName = msg.CronJobName,
-                                        AutomationRunId = deliveryRunId,
-                                        DeliveryReceipt = deliveryReceipt,
-                                        Subject = msg.Subject,
-                                        ReplyToMessageId = msg.MessageId
-                                    }, processingCt);
-                                }
-
                                 if (automation is not null && automationService is not null)
                                 {
                                     var signalSeverity = heartbeatService.IsManagedHeartbeatJob(msg.CronJobName)
@@ -1048,11 +1034,26 @@ internal sealed class GatewayInboundMessageWorker
                                     await FinalizeAutomationRunAsync(new AutomationRunCompletion
                                     {
                                         DeliverySuppressed = suppressHeartbeatDelivery,
-                                        LastDeliveredAtUtc = deliveryReceipt is null ? null : await deliveryReceipt.Task.WaitAsync(processingCt),
                                         InputTokens = inputTokenDelta,
                                         OutputTokens = outputTokenDelta,
                                         RetryAttempt = automationRetryAttempt,
                                         SignalSeverity = signalSeverity
+                                    }, processingCt);
+                                }
+
+                                if (!suppressHeartbeatDelivery && msg.TurnReply is null)
+                                {
+                                    await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
+                                    {
+                                        ChannelId = msg.ChannelId,
+                                        RecipientId = conversationRecipientId,
+                                        AccountId = msg.AccountId,
+                                        Text = responseText,
+                                        SessionId = session.Id,
+                                        CronJobName = msg.CronJobName,
+                                        AutomationRunId = msg.AutomationRunId,
+                                        Subject = msg.Subject,
+                                        ReplyToMessageId = msg.MessageId
                                     }, processingCt);
                                 }
                             }
@@ -1174,7 +1175,7 @@ internal sealed class GatewayInboundMessageWorker
 
                             if (msg.ScheduledDispatchAt is { } dispatchedAt && msg.CronJobName is { } jobId)
                                 cronScheduler?.MarkScheduledDispatchCompleted(jobId, dispatchedAt);
-                            else if (msg.AutomationRunId is not null)
+                            else if (hasDispatchRunId)
                                 automationService?.MarkRunCompleted(msg.CronJobName);
 
                             if (sessionLock is not null)

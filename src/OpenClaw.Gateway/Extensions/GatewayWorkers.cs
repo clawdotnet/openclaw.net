@@ -102,7 +102,8 @@ internal static class GatewayWorkers
             workerCount,
             pipeline,
             channelAdapters,
-            heartbeatService);
+            heartbeatService,
+            automationService);
     }
 
     internal static void CleanupSessionLocksOnce(

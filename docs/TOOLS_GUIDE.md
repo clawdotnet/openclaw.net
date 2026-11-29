@@ -519,7 +519,7 @@ Cron job delivery fields:
 - `ChannelId="whatsapp"` → `RecipientId="<phone number>"` (Meta Cloud API “to”; format depends on your WhatsApp setup)
 - `ChannelId="websocket"` → `RecipientId="<connection id>"` (only works while that client is connected)
 
-The `cron` tool's `run` action uses the job's configured channel, recipient, subject, and session. It returns the queued run ID. A scheduled or manually triggered cron run already in progress prevents a second dispatch through the scheduler. A run records its delivery timestamp after the channel adapter confirms success. Suppressed and failed sends leave the run's delivery timestamp empty.
+The `cron` tool's `run` action uses the job's configured channel, recipient, subject, and session. It returns the queued run ID. A scheduled or manually triggered cron run already in progress prevents a second dispatch through the scheduler. A run records its delivery timestamp after the channel adapter confirms success. Suppressed and failed sends leave the run's delivery timestamp empty. The automation status retains the time of its most recent successful delivery across runs.
 
 **Default cron delivery**
 - If a job doesn’t set `ChannelId`, it uses `ChannelId="cron"`.
