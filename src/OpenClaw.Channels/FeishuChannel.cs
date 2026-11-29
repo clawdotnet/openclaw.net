@@ -123,7 +123,14 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
 
 
     /// <inheritdoc />
-    public string? SelfId => SelfIds.Count > 0 ? SelfIds[0] : null;
+    public string? SelfId
+    {
+        get
+        {
+            var ids = SelfIds;
+            return ids.Count > 0 ? ids[0] : null;
+        }
+    }
 
     /// <inheritdoc />
     public IReadOnlyList<string> SelfIds

@@ -34,7 +34,7 @@ public static class FeishuAccountCredentialRefs
     /// Resolves AppId/AppSecret and refs for one account before constructing <c>FeishuClient</c>.
     /// <list type="bullet">
     /// <item><c>default</c> or missing entry → root fields</item>
-    /// <item>Direct AppId/Secret on the account → use them and clear root-default refs so root env does not win</item>
+    /// <item>Direct AppId/Secret on the account → use them and clear refs (root-default or custom) so direct values win</item>
     /// <item>No direct values and ref still default/empty → <c>env:FEISHU_*_{key}</c></item>
     /// <item>Explicit non-default refs in JSON → keep them</item>
     /// </list>
@@ -81,9 +81,8 @@ public static class FeishuAccountCredentialRefs
 
         if (!string.IsNullOrWhiteSpace(appId))
         {
-            // Direct values win: clear root-default refs so SecretResolver(env:FEISHU_APP_ID) cannot override.
-            if (IsRootDefaultAppIdRef(appIdRef))
-                appIdRef = string.Empty;
+            // Direct AppId takes precedence over any AppIdRef (root-default or custom).
+            appIdRef = string.Empty;
         }
         else if (IsRootDefaultAppIdRef(appIdRef) || string.IsNullOrWhiteSpace(appIdRef))
         {
@@ -92,8 +91,8 @@ public static class FeishuAccountCredentialRefs
 
         if (!string.IsNullOrWhiteSpace(appSecret))
         {
-            if (IsRootDefaultAppSecretRef(appSecretRef))
-                appSecretRef = string.Empty;
+            // Direct AppSecret takes precedence over any AppSecretRef (root-default or custom).
+            appSecretRef = string.Empty;
         }
         else if (IsRootDefaultAppSecretRef(appSecretRef) || string.IsNullOrWhiteSpace(appSecretRef))
         {

@@ -70,10 +70,10 @@ Feishu supports the official account map. `ChannelId` remains `feishu`; inbound/
 ```
 
 - `"default": {}` reuses the root AppId/AppSecret/refs and root policy (`GroupPolicy`, allowlists, `MaxInboundChars`, mention/media/typing flags).
-- Other keys default to `env:FEISHU_APP_ID_{key}` / `env:FEISHU_APP_SECRET_{key}` (key kept as-is, including hyphens).
+- Named accounts inherit **policy** from root when a field is omitted (or left at the type default). They do **not** inherit root credentials: supply direct AppId/AppSecret, explicit refs, or keyed env vars (`env:FEISHU_APP_ID_{key}` / `env:FEISHU_APP_SECRET_{key}`; key kept as-is, including hyphens).
 - An empty `Accounts` map starts only `default` (single-bot root config).
-- **Inheritance (non-nullable config):** an account entry that omits a field (or leaves the type default) keeps the root value. JSON `{}` means “credentials/policy from root.” There is no per-field “explicitly unset” marker.
-- **Disable an account:** remove its key from `Accounts` (do not rely on `Enabled: false` alone when the entry still has credentials or non-default policy — those stay treated as active).
+- **Inheritance (non-nullable config):** there is no per-field “explicitly unset” marker. For `default`, JSON `{}` means credentials and policy from root. For other keys, `{}` means policy from root plus keyed env credentials (not the root AppId/Secret).
+- **Disable an account:** remove its key from `Accounts` (do not rely on `Enabled: false` alone when the entry still has credentials or non-default policy — those stay treated as active). To disable the final root/`default` bot, set root `Enabled` to `false` — removing `default` from an otherwise empty map recreates `default`.
 - Runtime composition uses `FeishuChannel` as a multi-account facade over N× `FeishuClient`.
 - Typing reactions are routed to the child client for the resolved `AccountId`.
 

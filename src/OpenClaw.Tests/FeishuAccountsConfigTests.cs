@@ -78,7 +78,7 @@ public sealed class FeishuAccountsConfigTests
         Assert.Equal("env:FEISHU_APP_SECRET_yixiu-duoaiteam", resolved.AppSecretRef);
     }
 
-    /// <summary>Direct AppId on an account should clear root-default refs.</summary>
+    /// <summary>Direct AppId/Secret on an account should clear refs (root-default or custom).</summary>
     [Fact]
     public void ResolveCredentials_WhenAccountHasDirectAppId_ShouldClearRootDefaultRef()
     {
@@ -102,7 +102,32 @@ public sealed class FeishuAccountsConfigTests
         Assert.Equal(string.Empty, resolved.AppSecretRef);
     }
 
-    /// <summary>Explicit account refs should be preserved.</summary>
+    /// <summary>Direct credentials must clear custom refs so AppId wins over AppIdRef.</summary>
+    [Fact]
+    public void ResolveCredentials_WhenAccountHasDirectValuesAndCustomRefs_ShouldClearRefs()
+    {
+        var root = new FeishuChannelConfig
+        {
+            Accounts =
+            {
+                ["bot-a"] = new FeishuChannelConfig
+                {
+                    AppId = "cli_direct",
+                    AppSecret = "sec_direct",
+                    AppIdRef = "env:CUSTOM_FEISHU_ID",
+                    AppSecretRef = "env:CUSTOM_FEISHU_SECRET"
+                }
+            }
+        };
+
+        var resolved = FeishuAccountCredentialRefs.Resolve(root, "bot-a");
+        Assert.Equal("cli_direct", resolved.AppId);
+        Assert.Equal("sec_direct", resolved.AppSecret);
+        Assert.Equal(string.Empty, resolved.AppIdRef);
+        Assert.Equal(string.Empty, resolved.AppSecretRef);
+    }
+
+    /// <summary>Explicit account refs should be preserved when there are no direct values.</summary>
     [Fact]
     public void ResolveCredentials_WhenAccountHasExplicitRef_ShouldKeepIt()
     {
