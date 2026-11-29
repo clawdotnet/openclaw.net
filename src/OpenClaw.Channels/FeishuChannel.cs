@@ -191,7 +191,10 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
                 return;
             }
 
+            var previousAppId = _appId;
             ResolveCredentials(cfg);
+            if (previousAppId is not null && !string.Equals(previousAppId, _appId, StringComparison.Ordinal))
+                DropTypingReactionsForPreviousApp(previousAppId);
             if (!ValidateCredentials())
                 return;
 
@@ -1323,6 +1326,18 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         {
             _logger.LogDebug(ex, "Feishu clear typing reactions best-effort failed.");
         }
+    }
+
+    private void DropTypingReactionsForPreviousApp(string previousAppId)
+    {
+        // Cleanup was attempted with the old credentials. Do not keep those
+        // credentials or let unreachable reactions exhaust the replacement app's capacity.
+        var keys = _typingReactionIds.Keys.Where(key => key.AppId == previousAppId).ToArray();
+        foreach (var key in keys)
+            _typingReactionIds.Remove(key);
+
+        if (keys.Length > 0)
+            _logger.LogWarning("Feishu app changed with {Count} typing reactions still visible or unconfirmed.", keys.Length);
     }
 
     // ──────────────────────────── Media upload ────────────────────────────────

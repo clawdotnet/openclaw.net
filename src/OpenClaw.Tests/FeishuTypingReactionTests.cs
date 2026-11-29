@@ -215,6 +215,35 @@ public sealed class FeishuTypingReactionTests
         Assert.EndsWith("/om_restart/reactions/restart-id", Assert.Single(deletes), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task RestartAsync_WhenAppChangesWithFailedDelete_ShouldDiscardOldTracking()
+    {
+        var deletes = new List<string>();
+        using var http = new HttpClient(new RecordingHandler(req =>
+        {
+            if (req.Method == HttpMethod.Post)
+                return JsonResponse("""{"code":0,"data":{"reaction_id":"old-id"}}""");
+
+            deletes.Add(req.RequestUri!.AbsolutePath);
+            return JsonResponse("""{"code":0}""", HttpStatusCode.ServiceUnavailable);
+        }));
+        await using var channel = CreateChannelWithCredentials(http, typingIndicator: true);
+        // Prevent the replacement config from opening a real WebSocket.
+        typeof(FeishuChannel)
+            .GetField("_appLifetime", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(channel, new CancellationToken(canceled: true));
+
+        var ct = TestContext.Current.CancellationToken;
+        await channel.SendTypingAsync("ou_user", true, null, "om_old", ct);
+        await channel.UpdateConfigAsync(
+            new FeishuChannelConfig { Enabled = true, AppId = "replacement-app", AppSecret = "replacement-secret" }, ct);
+        await channel.UpdateConfigAsync(
+            new FeishuChannelConfig { Enabled = true, AppId = "fixture-app", AppSecret = "fixture-secret" }, ct);
+        await channel.SendTypingAsync("ou_user", false, null, "om_old", ct);
+
+        Assert.EndsWith("/om_old/reactions/old-id", Assert.Single(deletes), StringComparison.Ordinal);
+    }
+
     private static FeishuChannel CreateChannelWithCredentials(HttpClient http, bool typingIndicator)
     {
         var channel = new FeishuChannel(
