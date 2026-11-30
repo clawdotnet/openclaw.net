@@ -3902,8 +3902,6 @@ if (clearAllSessionsBtn) {
     if (!overlay) return;
 
     let activeChannel = 'feishu';
-    // Cached Accounts from last Feishu load so sparse saves do not drop named bots.
-    let feishuAccountsCache = null;
 
     function setVis() {
         fForm.hidden = activeChannel !== 'feishu';
@@ -3924,17 +3922,12 @@ if (clearAllSessionsBtn) {
         set(fAppId, cfg.AppId ?? cfg.appId);
         set(fAppSecret, cfg.AppSecret ?? cfg.appSecret);
         set(fAppSecretRef, cfg.AppSecretRef ?? cfg.appSecretRef);
-        const accounts = cfg.Accounts ?? cfg.accounts;
-        feishuAccountsCache = accounts && typeof accounts === 'object' && Object.keys(accounts).length > 0
-            ? accounts
-            : null;
     }
     function buildFeishu() {
         const c = { enabled: true };
         const v = val(fAppId); if (v) c.appId = v;
         const s = val(fAppSecret); if (s) c.appSecret = s;
         const r = val(fAppSecretRef); if (r) c.appSecretRef = r;
-        if (feishuAccountsCache) c.accounts = feishuAccountsCache;
         return c;
     }
     function populateDingTalk(cfg) { set(dAppId, cfg.AppId ?? cfg.appId); set(dAppKey, cfg.AppKey ?? cfg.appKey); set(dAppSecret, cfg.AppSecret ?? cfg.appSecret); }

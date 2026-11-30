@@ -241,6 +241,16 @@ public sealed class FeishuAccountsConfigTests
         Assert.NotEqual(a, b);
     }
 
+    [Theory]
+    [InlineData(" Team:Bot ")]
+    [InlineData("team:bot")]
+    public void ResolveInboundSessionId_WhenAccountHasAliasesOrDelimiters_ShouldUseCanonicalKey(string accountId)
+    {
+        Assert.Equal(
+            "feishu:team%3Abot:oc_group",
+            FeishuAccountProjection.ResolveInboundSessionId(accountId, isGroup: true, "oc_group", "ou_user"));
+    }
+
     /// <summary>Named DM sessions include the account id.</summary>
     [Fact]
     public void ResolveInboundSessionId_WhenNamedDm_ShouldScopeByAccount()

@@ -16,12 +16,14 @@ public static class FeishuAccountProjection
 
         if (root.Accounts is null)
             throw new InvalidOperationException("Feishu Accounts must be an object.");
+        if (root.AllowedFromUserIds is null || root.AllowedGroupIds is null)
+            throw new InvalidOperationException("Feishu allowlists must be arrays.");
         if (root.Accounts.Count == 0)
             return [FeishuAccountCredentialRefs.DefaultAccountId];
 
         var ids = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var raw in root.Accounts.Keys)
+        foreach (var (raw, entry) in root.Accounts)
         {
             if (string.IsNullOrWhiteSpace(raw))
                 continue;
@@ -33,6 +35,11 @@ public static class FeishuAccountProjection
                     $"Duplicate Feishu Accounts key after trim: '{key}'.");
             }
 
+            if (entry is not null && entry.Accounts is not { Count: 0 })
+                throw new InvalidOperationException($"Feishu account '{key}' must not contain a nested Accounts map.");
+            if (entry is not null && (entry.AllowedFromUserIds is null || entry.AllowedGroupIds is null))
+                throw new InvalidOperationException($"Feishu account '{key}' allowlists must be arrays.");
+
             ids.Add(key);
         }
 
@@ -42,7 +49,7 @@ public static class FeishuAccountProjection
     /// <summary>
     /// Inbound session id for Gateway. <c>default</c> (and blank) leave
     /// <c>null</c> so history stays <c>feishu:{peer}</c>; named accounts use
-    /// <c>feishu:{accountId}:{peer}</c> (group = chat id, DM = open id).
+    /// <c>feishu:{accountId}:{peer}</c> with a canonical account key (group = chat id, DM = open id).
     /// </summary>
     public static string? ResolveInboundSessionId(
         string accountId,
@@ -57,11 +64,11 @@ public static class FeishuAccountProjection
         if (FeishuAccountCredentialRefs.IsDefaultAccount(accountId))
             return null;
 
-        return string.Concat("feishu:", accountId.Trim(), ":", peer);
+        return string.Concat("feishu:", Uri.EscapeDataString(accountId.Trim().ToLowerInvariant()), ":", peer);
     }
 
     /// <summary>
-    /// When an admin patch omits <c>Accounts</c> (empty map), copy the existing
+    /// When an admin patch omits <c>Accounts</c> or sends an empty map, copy the existing
     /// map so a sparse web form save cannot wipe named bots.
     /// </summary>
     public static void PreserveAccountsWhenPatchEmpty(
@@ -69,10 +76,7 @@ public static class FeishuAccountProjection
         FeishuChannelConfig? existing)
     {
         ArgumentNullException.ThrowIfNull(patch);
-        if (patch.Accounts is null)
-            patch.Accounts = new Dictionary<string, FeishuChannelConfig>(StringComparer.OrdinalIgnoreCase);
-
-        if (patch.Accounts.Count > 0 || existing?.Accounts is null || existing.Accounts.Count == 0)
+        if (patch.Accounts is not { Count: 0 } || existing?.Accounts is not { Count: > 0 })
             return;
 
         patch.Accounts = new Dictionary<string, FeishuChannelConfig>(
