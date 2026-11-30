@@ -221,6 +221,87 @@ public sealed class FeishuAccountsConfigTests
         Assert.Equal([FeishuAccountCredentialRefs.DefaultAccountId], ids);
     }
 
+    /// <summary>default keeps legacy Gateway key (null SessionId → feishu:peer).</summary>
+    [Fact]
+    public void ResolveInboundSessionId_WhenDefault_ShouldReturnNull()
+    {
+        Assert.Null(FeishuAccountProjection.ResolveInboundSessionId("default", isGroup: true, "oc_group", "ou_user"));
+        Assert.Null(FeishuAccountProjection.ResolveInboundSessionId("default", isGroup: false, null, "ou_user"));
+        Assert.Null(FeishuAccountProjection.ResolveInboundSessionId("", isGroup: true, "oc_group", "ou_user"));
+    }
+
+    /// <summary>Named bots in the same group get distinct session ids.</summary>
+    [Fact]
+    public void ResolveInboundSessionId_WhenNamedGroup_ShouldScopeByAccount()
+    {
+        var a = FeishuAccountProjection.ResolveInboundSessionId("bot-a", isGroup: true, "oc_group", "ou_user");
+        var b = FeishuAccountProjection.ResolveInboundSessionId("bot-b", isGroup: true, "oc_group", "ou_user");
+        Assert.Equal("feishu:bot-a:oc_group", a);
+        Assert.Equal("feishu:bot-b:oc_group", b);
+        Assert.NotEqual(a, b);
+    }
+
+    /// <summary>Named DM sessions include the account id.</summary>
+    [Fact]
+    public void ResolveInboundSessionId_WhenNamedDm_ShouldScopeByAccount()
+    {
+        Assert.Equal(
+            "feishu:team-bot:ou_user",
+            FeishuAccountProjection.ResolveInboundSessionId("team-bot", isGroup: false, null, "ou_user"));
+    }
+
+    /// <summary>Sparse admin patch with empty Accounts keeps the existing map.</summary>
+    [Fact]
+    public void PreserveAccountsWhenPatchEmpty_WhenExistingHasNamed_ShouldCopyMap()
+    {
+        var existing = new FeishuChannelConfig
+        {
+            Accounts =
+            {
+                ["default"] = new FeishuChannelConfig(),
+                ["team-bot"] = new FeishuChannelConfig { AppId = "cli_team", AppSecret = "sec_team" }
+            }
+        };
+        var patch = new FeishuChannelConfig { Enabled = true, AppId = "cli_root" };
+
+        FeishuAccountProjection.PreserveAccountsWhenPatchEmpty(patch, existing);
+
+        Assert.Equal(2, patch.Accounts.Count);
+        Assert.True(patch.Accounts.ContainsKey("team-bot"));
+        Assert.Equal("cli_team", patch.Accounts["team-bot"].AppId);
+    }
+
+    /// <summary>Explicit non-empty Accounts on the patch replaces the map.</summary>
+    [Fact]
+    public void PreserveAccountsWhenPatchEmpty_WhenPatchHasAccounts_ShouldKeepPatch()
+    {
+        var existing = new FeishuChannelConfig
+        {
+            Accounts = { ["old"] = new FeishuChannelConfig { AppId = "cli_old" } }
+        };
+        var patch = new FeishuChannelConfig
+        {
+            Accounts = { ["new"] = new FeishuChannelConfig { AppId = "cli_new" } }
+        };
+
+        FeishuAccountProjection.PreserveAccountsWhenPatchEmpty(patch, existing);
+
+        Assert.Single(patch.Accounts);
+        Assert.True(patch.Accounts.ContainsKey("new"));
+    }
+
+    /// <summary>Cancelled host lifetime must not fail StartAsync lock acquisition.</summary>
+    [Fact]
+    public async Task MultiAccount_StartAsync_WhenLifetimeCanceled_ShouldComplete()
+    {
+        var root = new FeishuChannelConfig { Enabled = false };
+        await using var channel = new FeishuChannel(root, NullLoggerFactory.Instance);
+        using var stopped = new CancellationTokenSource();
+        stopped.Cancel();
+        await channel.StartAsync(stopped.Token);
+        Assert.Same(root, channel.GetEffectiveConfig());
+    }
+
     /// <summary>StartAsync with root disabled should complete without throwing.</summary>
     [Fact]
     public async Task MultiAccount_StartAsync_WhenRootDisabled_ShouldComplete()

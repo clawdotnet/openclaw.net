@@ -40,6 +40,47 @@ public static class FeishuAccountProjection
     }
 
     /// <summary>
+    /// Inbound session id for Gateway. <c>default</c> (and blank) leave
+    /// <c>null</c> so history stays <c>feishu:{peer}</c>; named accounts use
+    /// <c>feishu:{accountId}:{peer}</c> (group = chat id, DM = open id).
+    /// </summary>
+    public static string? ResolveInboundSessionId(
+        string accountId,
+        bool isGroup,
+        string? groupId,
+        string senderId)
+    {
+        var peer = isGroup && !string.IsNullOrWhiteSpace(groupId) ? groupId.Trim() : senderId.Trim();
+        if (string.IsNullOrWhiteSpace(peer))
+            return null;
+
+        if (FeishuAccountCredentialRefs.IsDefaultAccount(accountId))
+            return null;
+
+        return string.Concat("feishu:", accountId.Trim(), ":", peer);
+    }
+
+    /// <summary>
+    /// When an admin patch omits <c>Accounts</c> (empty map), copy the existing
+    /// map so a sparse web form save cannot wipe named bots.
+    /// </summary>
+    public static void PreserveAccountsWhenPatchEmpty(
+        FeishuChannelConfig patch,
+        FeishuChannelConfig? existing)
+    {
+        ArgumentNullException.ThrowIfNull(patch);
+        if (patch.Accounts is null)
+            patch.Accounts = new Dictionary<string, FeishuChannelConfig>(StringComparer.OrdinalIgnoreCase);
+
+        if (patch.Accounts.Count > 0 || existing?.Accounts is null || existing.Accounts.Count == 0)
+            return;
+
+        patch.Accounts = new Dictionary<string, FeishuChannelConfig>(
+            existing.Accounts,
+            StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Outbound account id: message value, else <c>default</c> if present,
     /// else first map key, else <c>default</c>.
     /// </summary>

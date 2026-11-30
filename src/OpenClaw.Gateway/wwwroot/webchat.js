@@ -3902,6 +3902,8 @@ if (clearAllSessionsBtn) {
     if (!overlay) return;
 
     let activeChannel = 'feishu';
+    // Cached Accounts from last Feishu load so sparse saves do not drop named bots.
+    let feishuAccountsCache = null;
 
     function setVis() {
         fForm.hidden = activeChannel !== 'feishu';
@@ -3918,8 +3920,23 @@ if (clearAllSessionsBtn) {
     function val(el) { return el ? el.value.trim() : ''; }
     function set(el, v) { if (el) el.value = v ?? ''; }
 
-    function populateFeishu(cfg) { set(fAppId, cfg.AppId ?? cfg.appId); set(fAppSecret, cfg.AppSecret ?? cfg.appSecret); set(fAppSecretRef, cfg.AppSecretRef ?? cfg.appSecretRef); }
-    function buildFeishu() { const c = { enabled: true }; const v = val(fAppId); if (v) c.appId = v; const s = val(fAppSecret); if (s) c.appSecret = s; const r = val(fAppSecretRef); if (r) c.appSecretRef = r; return c; }
+    function populateFeishu(cfg) {
+        set(fAppId, cfg.AppId ?? cfg.appId);
+        set(fAppSecret, cfg.AppSecret ?? cfg.appSecret);
+        set(fAppSecretRef, cfg.AppSecretRef ?? cfg.appSecretRef);
+        const accounts = cfg.Accounts ?? cfg.accounts;
+        feishuAccountsCache = accounts && typeof accounts === 'object' && Object.keys(accounts).length > 0
+            ? accounts
+            : null;
+    }
+    function buildFeishu() {
+        const c = { enabled: true };
+        const v = val(fAppId); if (v) c.appId = v;
+        const s = val(fAppSecret); if (s) c.appSecret = s;
+        const r = val(fAppSecretRef); if (r) c.appSecretRef = r;
+        if (feishuAccountsCache) c.accounts = feishuAccountsCache;
+        return c;
+    }
     function populateDingTalk(cfg) { set(dAppId, cfg.AppId ?? cfg.appId); set(dAppKey, cfg.AppKey ?? cfg.appKey); set(dAppSecret, cfg.AppSecret ?? cfg.appSecret); }
     function buildDingTalk() { const c = { enabled: true }; const a = val(dAppId); if (a) c.appId = a; const k = val(dAppKey); if (k) c.appKey = k; const s = val(dAppSecret); if (s) c.appSecret = s; return c; }
     function populateWeCom(cfg) { set(wBotId, cfg.BotId ?? cfg.botId); set(wBotSecret, cfg.BotSecret ?? cfg.botSecret); }

@@ -155,6 +155,11 @@ internal static class AdminChannelEndpoints
                 CoreJsonContext.Default.OperationStatusResponse,
                 statusCode: StatusCodes.Status400BadRequest);
 
+        // Sparse web form bodies omit Accounts; keep the live/persisted map.
+        var existing = feishu?.GetEffectiveConfig()
+            ?? channelStore.TryLoad("feishu", CoreJsonContext.Default.FeishuChannelConfig);
+        FeishuAccountProjection.PreserveAccountsWhenPatchEmpty(patch, existing);
+
         try
         {
             _ = FeishuAccountProjection.ListAccountIds(patch);

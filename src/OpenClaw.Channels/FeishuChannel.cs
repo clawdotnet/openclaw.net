@@ -83,8 +83,13 @@ public sealed class FeishuChannel : IChannelAdapter, IRestartableChannelAdapter,
         => RebuildAsync(newConfig ?? _initialConfig, lifetime: null, ct);
 
     /// <inheritdoc />
+    /// <remarks>
+    /// Host lifetime is passed as <c>lifetime</c> for child sockets; the rebuild
+    /// lock uses <see cref="CancellationToken.None"/> so an already-cancelled
+    /// lifetime (common in tests) does not fail lock acquisition.
+    /// </remarks>
     public Task StartAsync(CancellationToken ct)
-        => RebuildAsync(candidate: null, lifetime: ct, ct);
+        => RebuildAsync(candidate: null, lifetime: ct, CancellationToken.None);
 
     /// <inheritdoc />
     public Task RestartAsync(CancellationToken ct)
@@ -965,7 +970,12 @@ public sealed class FeishuClient : IChannelAdapter, IRestartableChannelAdapter, 
         {
             ChannelId = ChannelIdValue,
             AccountId = _accountId,
-            SenderId = openId,
+            SessionId = FeishuAccountProjection.ResolveInboundSessionId(
+                _accountId,
+                isGroup,
+                chatId,
+                openId ?? string.Empty),
+            SenderId = openId ?? string.Empty,
             SenderName = senderName,
             Text = text ?? string.Empty,
             MessageId = msgId,

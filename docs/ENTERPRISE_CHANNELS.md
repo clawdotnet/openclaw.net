@@ -74,6 +74,8 @@ Feishu supports the official account map. `ChannelId` remains `feishu`; inbound/
 - An empty `Accounts` map starts only `default` (single-bot root config).
 - **Inheritance (non-nullable config):** there is no per-field “explicitly unset” marker. For `default`, JSON `{}` means credentials and policy from root. For other keys, `{}` means policy from root plus keyed env credentials (not the root AppId/Secret).
 - **Disable an account:** remove its key from `Accounts` (do not rely on `Enabled: false` alone when the entry still has credentials or non-default policy — those stay treated as active). To disable the final root/`default` bot, set root `Enabled` to `false` — removing `default` from an otherwise empty map recreates `default`.
+- **Session identity:** `default` (and empty-map single-bot) keep Gateway’s legacy key `feishu:{peer}` (`peer` = group chat id or DM open id), so existing default-bot history stays. Named accounts set `SessionId` to `feishu:{accountId}:{peer}` so two bots in the same group (or DM) do not share a session.
+- **Admin editor:** the web channel form does not edit `Accounts`. A sparse save that omits the map **preserves** the existing Accounts on the server (and the form round-trips a cached map when present). Clear multi-bot via DELETE override or a payload that includes an explicit `Accounts` object.
 - Runtime composition uses `FeishuChannel` as a multi-account facade over N× `FeishuClient`.
 - Typing reactions are routed to the child client for the resolved `AccountId`.
 
