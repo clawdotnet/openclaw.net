@@ -31,6 +31,8 @@ internal static class AdminChannelEndpoints
         var wecom = app.Services.GetService<WeComChannel>();
         var channelStore = app.Services.GetService<ChannelConfigStore>()
             ?? new ChannelConfigStore(startup.Config.Memory.StoragePath, NullLogger<ChannelConfigStore>.Instance);
+        // Both Feishu mutations must serialize the config read, persistence and runtime update.
+        var feishuConfigWrites = new SemaphoreSlim(1, 1);
         var defaultDingTalkConfig = CloneDingTalkConfig(startup.Config.Channels.DingTalk);
         var defaultWeComConfig = CloneWeComConfig(startup.Config.Channels.WeCom);
 
@@ -71,7 +73,7 @@ internal static class AdminChannelEndpoints
 
             return channel switch
             {
-                "feishu" => await HandleFeishuUpdateAsync(ctx, feishu, channelStore),
+                "feishu" => await HandleFeishuUpdateAsync(ctx, feishu, channelStore, feishuConfigWrites),
                 "dingtalk" => await HandleDingTalkUpdateAsync(ctx, startup.Config.Channels, channelStore),
                 "wecom" => await HandleWeComUpdateAsync(ctx, wecom, channelStore),
 
@@ -98,12 +100,16 @@ internal static class AdminChannelEndpoints
             switch (channel)
             {
                 case "feishu":
-                    channelStore.Delete("feishu");
-                    // Clear override, revert to appsettings config
-                    if (feishu is not null)
+                    await feishuConfigWrites.WaitAsync(ctx.RequestAborted);
+                    try
                     {
-                        feishu.SetRuntimeConfig(null);
-                        await feishu.RestartAsync(ctx.RequestAborted);
+                        if (feishu is not null)
+                            await feishu.UpdateConfigAsync(null, CancellationToken.None);
+                        channelStore.Delete("feishu");
+                    }
+                    finally
+                    {
+                        feishuConfigWrites.Release();
                     }
                     break;
                 case "dingtalk":
@@ -138,7 +144,8 @@ internal static class AdminChannelEndpoints
     // Each handler is responsible for deserializing its own typed config (AOT-safe)
     // and calling the channel's UpdateConfigAsync().
 
-    private static async Task<IResult> HandleFeishuUpdateAsync(HttpContext ctx, FeishuChannel? feishu, ChannelConfigStore channelStore)
+    private static async Task<IResult> HandleFeishuUpdateAsync(
+        HttpContext ctx, FeishuChannel? feishu, ChannelConfigStore channelStore, SemaphoreSlim configWrites)
     {
         FeishuChannelConfig? patch;
         try
@@ -159,12 +166,36 @@ internal static class AdminChannelEndpoints
                 CoreJsonContext.Default.OperationStatusResponse,
                 statusCode: StatusCodes.Status400BadRequest);
 
-        // Persist to volume first so the config survives a container restart.
-        channelStore.Save("feishu", patch, CoreJsonContext.Default.FeishuChannelConfig);
+        await configWrites.WaitAsync(ctx.RequestAborted);
+        try
+        {
+            // Read the current generation under the gate, never an editor snapshot.
+            var existing = feishu?.GetEffectiveConfig()
+                ?? channelStore.TryLoad("feishu", CoreJsonContext.Default.FeishuChannelConfig);
+            FeishuAccountProjection.PreserveAccountsWhenPatchEmpty(patch, existing);
 
-        // Apply in-memory and reconnect when a live adapter is registered.
-        if (feishu is not null)
-            await feishu.UpdateConfigAsync(patch, ctx.RequestAborted);
+            try
+            {
+                _ = FeishuAccountProjection.ListAccountIds(patch);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.Json(
+                    new OperationStatusResponse { Success = false, Error = ex.Message },
+                    CoreJsonContext.Default.OperationStatusResponse,
+                    statusCode: StatusCodes.Status400BadRequest);
+            }
+
+            // Persist only after the candidate can be applied. Once admitted, a client
+            // disconnect must not interrupt the runtime/persistence pair.
+            if (feishu is not null)
+                await feishu.UpdateConfigAsync(patch, CancellationToken.None);
+            channelStore.Save("feishu", patch, CoreJsonContext.Default.FeishuChannelConfig);
+        }
+        finally
+        {
+            configWrites.Release();
+        }
 
         return Results.Json(
             new OperationStatusResponse { Success = true, Message = "Feishu config persisted and channel reconnected." },

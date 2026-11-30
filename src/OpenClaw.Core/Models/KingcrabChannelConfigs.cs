@@ -55,6 +55,12 @@ public sealed class FeishuChannelConfig
     /// (thinking icon). Aligns with official OpenClaw <c>typingIndicator</c>.
     /// </summary>
     public bool TypingIndicator { get; set; } = true;
+
+    /// <summary>
+    /// Multi-bot account map (aligned with official <c>channels.feishu.accounts</c>; key = AccountId).
+    /// <c>"default": {}</c> means use the root fields as the primary account.
+    /// </summary>
+    public Dictionary<string, FeishuChannelConfig> Accounts { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed class DingTalkChannelConfig

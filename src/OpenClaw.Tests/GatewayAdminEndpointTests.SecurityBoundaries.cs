@@ -362,14 +362,53 @@ public sealed partial class GatewayAdminEndpointTests
             AppId = "fixture-app",
             AppSecretRef = "raw:synthetic-secret"
         };
-        await using var channel = new OpenClaw.Channels.FeishuChannel(config,
-            Microsoft.Extensions.Logging.Abstractions.NullLogger<OpenClaw.Channels.FeishuChannel>.Instance);
+        await using var channel = new OpenClaw.Channels.FeishuChannel(
+            config,
+            Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance);
         using var stopped = new CancellationTokenSource();
         stopped.Cancel();
         await channel.StartAsync(stopped.Token);
         var result = channel.GetEffectiveConfigForAdmin();
         Assert.Equal(config.AppSecretRef, result.AppSecretRef);
         Assert.True(string.IsNullOrEmpty(result.AppSecret));
+    }
+
+    [Theory]
+    [InlineData("""{"accounts":null}""")]
+    [InlineData("""{"accounts":{"invalid":{"accounts":null}}}""")]
+    [InlineData("""{"accounts":{"invalid":{"accounts":{"nested":{}}}}}""")]
+    [InlineData("""{"accounts":{"invalid":{"allowedGroupIds":null}}}""")]
+    [InlineData("""{"allowedFromUserIds":null}""")]
+    public async Task FeishuConfig_WhenAccountPatchIsMalformed_ShouldKeepLiveAndPersistedConfig(string invalidPatch)
+    {
+        await using var harness = await CreateHarnessAsync(true, configureServices: (services, config) =>
+            services.AddSingleton(_ => new OpenClaw.Channels.FeishuChannel(config.Channels.Feishu,
+                Microsoft.Extensions.Logging.Abstractions.NullLoggerFactory.Instance)));
+        harness.Client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        var ct = TestContext.Current.CancellationToken;
+        const string endpoint = "/admin/channels/feishu";
+        using var initialBody = JsonContent("""{"accounts":{"bot-a":{}}}""");
+        using var initial = await harness.Client.PostAsync(endpoint + "/update", initialBody, ct);
+        Assert.Equal(HttpStatusCode.OK, initial.StatusCode);
+        var path = Path.Join(harness.StoragePath, "channels", "channel-feishu.json");
+        var persisted = await File.ReadAllTextAsync(path, ct);
+
+        using var invalidBody = JsonContent(invalidPatch);
+        using var invalid = await harness.Client.PostAsync(endpoint + "/update", invalidBody, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+        Assert.Equal(persisted, await File.ReadAllTextAsync(path, ct));
+        using var current = await harness.Client.GetAsync(endpoint, ct);
+        Assert.Equal(HttpStatusCode.OK, current.StatusCode);
+        using var currentJson = await ReadJsonAsync(current);
+        Assert.Equal("bot-a", Assert.Single(currentJson.RootElement.GetProperty("accounts").EnumerateObject()).Name);
+
+        using var sparseBody = JsonContent("""{"requireMentionInGroup":true}""");
+        using var sparse = await harness.Client.PostAsync(endpoint + "/update", sparseBody, ct);
+        Assert.Equal(HttpStatusCode.OK, sparse.StatusCode);
+        var sparsePersisted = System.Text.Json.JsonSerializer.Deserialize(
+            await File.ReadAllTextAsync(path, ct), CoreJsonContext.Default.FeishuChannelConfig);
+        Assert.True(Assert.IsType<FeishuChannelConfig>(sparsePersisted).RequireMentionInGroup);
+        Assert.Equal("bot-a", Assert.Single(sparsePersisted.Accounts).Key);
     }
 
     [Fact]

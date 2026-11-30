@@ -129,10 +129,18 @@ internal sealed class FeishuMessageDedup : IDisposable
             return false;
         }
 
-        // ── Layer 2: disk check ────────────────────────────────────────────
+        // A shared store coordinates overlapping clients. Recheck under the same lock
+        // that guards the disk read and write: only one claimant can win.
+        await _diskLock.WaitAsync(ct);
         try
         {
-            if (await CheckDiskAsync(messageId, ns, ct))
+            now = NowMs();
+            if (_memory.TryGetValue(key, out memExpMs) && memExpMs > now)
+                return false;
+
+            var path = ResolveDiskPath(ns);
+            var entries = ReadDiskEntries(path);
+            if (entries.TryGetValue(messageId, out var diskExpMs) && diskExpMs > now)
             {
                 // Promote to memory to avoid repeated disk reads for the same id.
                 SetMemory(key, now + MemoryTtlMs);
@@ -140,28 +148,23 @@ internal sealed class FeishuMessageDedup : IDisposable
                     "Feishu dedup: persisted duplicate {MessageId} (ns={Ns}) suppressed.", messageId, ns);
                 return false;
             }
-        }
-        catch (Exception ex)
-        {
-            // Disk error — fail-open: prefer to process the message rather than silently drop it.
-            logger?.LogWarning(ex,
-                "Feishu dedup: disk check failed for {MessageId}; message will be processed.", messageId);
-        }
 
-        // ── Claim: mark in memory, then persist ────────────────────────────
-        SetMemory(key, now + MemoryTtlMs);
-
-        try
-        {
-            await WriteDiskAsync(messageId, ns, ct);
+            try
+            {
+                await WriteDiskAsync(path, entries, messageId, now, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex,
+                    "Feishu dedup: disk write failed for {MessageId}; will process but may replay after restart.", messageId);
+            }
+            SetMemory(key, now + MemoryTtlMs);
+            return true;
         }
-        catch (Exception ex)
+        finally
         {
-            logger?.LogWarning(ex,
-                "Feishu dedup: disk write failed for {MessageId}; will process but may replay after restart.", messageId);
+            _diskLock.Release();
         }
-
-        return true;
     }
 
     // ── Memory helpers ───────────────────────────────────────────────────────
@@ -191,57 +194,36 @@ internal sealed class FeishuMessageDedup : IDisposable
 
     // Disk JSON format: { "messageId": expiryUnixMs, ... }
 
-    private async ValueTask<bool> CheckDiskAsync(string messageId, string ns, CancellationToken ct)
+    private static async ValueTask WriteDiskAsync(
+        string path, Dictionary<string, long> entries, string messageId, long now, CancellationToken ct)
     {
-        await _diskLock.WaitAsync(ct);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        // Check disk space before write (10MB threshold)
+        var drive = new DriveInfo(Path.GetPathRoot(path)!);
+        if (drive.AvailableFreeSpace < 10 * 1024 * 1024)
+            throw new IOException($"Insufficient disk space for dedup store: {drive.AvailableFreeSpace / 1024 / 1024}MB available");
+
+        foreach (var id in entries.Keys.Where(k => entries[k] <= now).ToArray())
+            entries.Remove(id);
+
+        while (entries.Count >= DiskMaxEntries)
+            entries.Remove(entries.MinBy(kv => kv.Value).Key);
+
+        entries[messageId] = now + DiskTtlMs;
+
+        var temporaryPath = $"{path}.{Guid.NewGuid():N}.tmp";
         try
         {
-            var entries = ReadDiskEntries(ResolveDiskPath(ns));
-            return entries.TryGetValue(messageId, out var expMs) && expMs > NowMs();
-        }
-        finally
-        {
-            _diskLock.Release();
-        }
-    }
-
-    private async ValueTask WriteDiskAsync(string messageId, string ns, CancellationToken ct)
-    {
-        await _diskLock.WaitAsync(ct);
-        try
-        {
-            var path = ResolveDiskPath(ns);
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-
-            // Check disk space before write (10MB threshold)
-            var drive = new DriveInfo(Path.GetPathRoot(path)!);
-            if (drive.AvailableFreeSpace < 10 * 1024 * 1024)
-                throw new IOException($"Insufficient disk space for dedup store: {drive.AvailableFreeSpace / 1024 / 1024}MB available");
-
-            var entries = ReadDiskEntries(path);
-            var now = NowMs();
-
-            // Remove expired entries to keep the file compact.
-            foreach (var id in entries.Keys.Where(k => entries[k] <= now).ToList())
-                entries.Remove(id);
-
-            // Evict the entry with the smallest expiry when over the size limit.
-            while (entries.Count >= DiskMaxEntries)
-            {
-                var oldest = entries.MinBy(kv => kv.Value).Key;
-                entries.Remove(oldest);
-            }
-
-            entries[messageId] = now + DiskTtlMs;
-
             await File.WriteAllTextAsync(
-                path,
+                temporaryPath,
                 JsonSerializer.Serialize(entries, DedupSerializerContext.Default.DictionaryStringInt64),
                 ct);
+            File.Move(temporaryPath, path, overwrite: true);
         }
         finally
         {
-            _diskLock.Release();
+            File.Delete(temporaryPath);
         }
     }
 
