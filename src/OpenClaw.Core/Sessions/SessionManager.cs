@@ -15,7 +15,6 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
     private readonly ConcurrentDictionary<string, Session> _active = new();
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _sessionLocks = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _lockLastUsed = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<long, Task> _backgroundPersists = new();
     private readonly IMemoryStore _store;
     internal IMemoryStore Store => _store;
     private readonly OpenClaw.Core.Actions.DurableActionJournal? _actionJournal;
@@ -24,8 +23,9 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
     private readonly TimeSpan _timeout;
     private readonly int _maxSessions;
     private readonly SemaphoreSlim _admissionGate = new(1, 1);
+    // Admission serializes eviction. Cache hits on other sessions can proceed during the save.
+    private Session? _evictingSession;
     private int _activeCount;
-    private long _backgroundPersistSequence;
     private int _disposeStarted;
 
     public SessionManager(IMemoryStore store, GatewayConfig config, ILogger? logger = null, RuntimeMetrics? metrics = null)
@@ -60,76 +60,43 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
         if (string.IsNullOrWhiteSpace(sessionId))
             throw new ArgumentException("sessionId must be set.", nameof(sessionId));
 
-        var key = sessionId;
-        var now = DateTimeOffset.UtcNow;
-
-        if (_active.TryGetValue(key, out var session))
+        ct.ThrowIfCancellationRequested();
+        lock (_sessionLocks)
         {
-            session.LastActiveAt = now;
-            return session;
+            if (_active.TryGetValue(sessionId, out var resident) && !ReferenceEquals(_evictingSession, resident))
+            {
+                resident.LastActiveAt = DateTimeOffset.UtcNow;
+                return resident;
+            }
         }
 
-        var gateAcquired = false;
+        await _admissionGate.WaitAsync(ct);
         try
         {
-            await _admissionGate.WaitAsync(ct);
-            gateAcquired = true;
-
-            if (_active.TryGetValue(key, out var activeSession))
+            if (_active.TryGetValue(sessionId, out var active))
             {
-                activeSession.LastActiveAt = now;
-                return activeSession;
+                active.LastActiveAt = DateTimeOffset.UtcNow;
+                return active;
             }
 
-            session = await _store.GetSessionAsync(key, ct);
-            if (session is not null)
+            var stored = await _store.GetSessionAsync(sessionId, ct);
+            await EnsureCapacityForAdmissionAsync(ct);
+            var session = stored ?? new Session
             {
-                session.LastActiveAt = now;
-                session.State = SessionState.Active;
-                EnsureCapacityForAdmission();
-                if (_active.TryAdd(key, session))
-                {
-                    Interlocked.Increment(ref _activeCount);
-                    return session;
-                }
-
-                if (_active.TryGetValue(key, out var canonical))
-                {
-                    canonical.LastActiveAt = now;
-                    return canonical;
-                }
-
-                return session;
-            }
-
-            EnsureCapacityForAdmission();
-
-            var created = new Session
-            {
-                Id = key,
+                Id = sessionId,
                 ChannelId = channelId,
                 SenderId = senderId,
-                OwnerAccountId = string.IsNullOrWhiteSpace(ownerAccountId) ? null : ownerAccountId,
-                LastActiveAt = now
+                OwnerAccountId = string.IsNullOrWhiteSpace(ownerAccountId) ? null : ownerAccountId
             };
-
-            if (_active.TryAdd(key, created))
-            {
-                Interlocked.Increment(ref _activeCount);
-                return created;
-            }
-
-            if (_active.TryGetValue(key, out activeSession))
-            {
-                activeSession.LastActiveAt = now;
-                return activeSession;
-            }
-
-            return created;
+            session.LastActiveAt = DateTimeOffset.UtcNow;
+            session.State = SessionState.Active;
+            _active[sessionId] = session;
+            Interlocked.Increment(ref _activeCount);
+            return session;
         }
         finally
         {
-            if (gateAcquired) _admissionGate.Release();
+            _admissionGate.Release();
         }
     }
 
@@ -273,17 +240,10 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
     }
 
     /// <summary>
-    /// Tries to find an active in-memory session by its session ID. O(n) scan of active sessions.
+    /// Looks up an active session by its exact session ID.
     /// </summary>
     public Session? TryGetActiveById(string sessionId)
-    {
-        foreach (var session in _active.Values)
-        {
-            if (string.Equals(session.Id, sessionId, StringComparison.Ordinal))
-                return session;
-        }
-        return null;
-    }
+        => _active.TryGetValue(sessionId, out var session) ? session : null;
 
     public Session? TryGetActiveByContractId(string contractId)
     {
@@ -341,26 +301,34 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
     /// Returns the number of evicted sessions.
     /// </summary>
     public int SweepExpiredActiveSessions()
+        => Task.Run(() => SweepExpiredActiveSessionsAsync(CancellationToken.None).AsTask()).GetAwaiter().GetResult();
+
+    public async ValueTask<int> SweepExpiredActiveSessionsAsync(CancellationToken ct)
     {
         var cutoff = DateTimeOffset.UtcNow - _timeout;
-        var removedCount = 0;
-        foreach (var kvp in _active)
+        await _admissionGate.WaitAsync(ct).ConfigureAwait(false);
+        try
         {
-            if (kvp.Value.LastActiveAt < cutoff)
+            var removed = 0;
+            foreach (var entry in _active)
             {
-                kvp.Value.State = SessionState.Expired;
-                if (_active.TryRemove(kvp.Key, out var removed))
+                ct.ThrowIfCancellationRequested();
+                try
                 {
-                    Interlocked.Decrement(ref _activeCount);
-                    removedCount++;
-                    _metrics?.IncrementSessionEvictions();
-                    _logger?.LogInformation("Session {SessionId} expired and evicted", kvp.Key);
-                    QueueBestEffortPersist(removed);
+                    if (await TryEvictAsync(entry.Value, ct, cutoff).ConfigureAwait(false))
+                        removed++;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger?.LogWarning(ex, "Keeping expired session {SessionId} resident after eviction failed.", entry.Key);
                 }
             }
+            return removed;
         }
-
-        return removedCount;
+        finally
+        {
+            _admissionGate.Release();
+        }
     }
 
     private static bool TurnsEqual(ChatTurn left, ChatTurn right)
@@ -401,78 +369,74 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
         return $"{turn.Role}: {content}";
     }
 
-    private void EvictLeastRecentlyActive()
+    // Admission is serialized. Never wait for a turn while holding the admission gate:
+    // the running turn may itself need to admit another session.
+    private async ValueTask EnsureCapacityForAdmissionAsync(CancellationToken ct)
     {
-        if (_maxSessions <= 0)
-            return;
+        if (_maxSessions <= 0 || ActiveCount < _maxSessions) return;
 
-        // TODO: This is an O(n) scan over all active sessions. If MaxConcurrentSessions grows
-        // beyond hundreds, consider replacing with a PriorityQueue<string, DateTimeOffset> for O(log n) eviction.
-        // Safety bound to prevent spin-looping under heavy concurrent access
-        var maxAttempts = _maxSessions + 1;
-        var attempts = 0;
-        while (Volatile.Read(ref _activeCount) >= _maxSessions)
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo? saveFailure = null;
+        foreach (var candidate in _active.Values.OrderBy(static session => session.LastActiveAt))
         {
-            if (++attempts > maxAttempts)
-                return;
-
-            string? oldestKey = null;
-            var oldestAt = DateTimeOffset.MaxValue;
-
-            foreach (var kvp in _active)
+            ct.ThrowIfCancellationRequested();
+            try
             {
-                if (kvp.Value.LastActiveAt < oldestAt)
-                {
-                    oldestAt = kvp.Value.LastActiveAt;
-                    oldestKey = kvp.Key;
-                }
+                if (await TryEvictAsync(candidate, ct).ConfigureAwait(false)) return;
             }
-
-            if (oldestKey is null)
-                return;
-
-            if (_active.TryRemove(oldestKey, out var removed))
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                removed.State = SessionState.Expired;
-                Interlocked.Decrement(ref _activeCount);
-                _metrics?.IncrementSessionEvictions();
-                QueueBestEffortPersist(removed);
-            }
-            else
-            {
-                return;
+                saveFailure ??= System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
             }
         }
+        ct.ThrowIfCancellationRequested();
+        _metrics?.IncrementSessionCapacityRejects();
+        saveFailure?.Throw();
+        throw new InvalidOperationException($"Maximum concurrent sessions limit ({_maxSessions}) has been reached.");
     }
 
-    private void EnsureCapacityForAdmission()
+    private async ValueTask<bool> TryEvictAsync(Session session, CancellationToken ct, DateTimeOffset? cutoff = null)
     {
-        if (_maxSessions <= 0)
-            return;
-
-        if (Volatile.Read(ref _activeCount) >= _maxSessions)
-            SweepExpiredActiveSessions();
-
-        if (Volatile.Read(ref _activeCount) >= _maxSessions)
-            EvictLeastRecentlyActive();
-
-        if (Volatile.Read(ref _activeCount) >= _maxSessions)
+        SemaphoreSlim gate;
+        lock (_sessionLocks)
         {
-            _metrics?.IncrementSessionCapacityRejects();
-            throw new InvalidOperationException(
-                $"Maximum concurrent sessions limit ({_maxSessions}) has been reached.");
-        }
-    }
+            if (!_active.TryGetValue(session.Id, out var current) || !ReferenceEquals(current, session))
+                return false;
 
-    private async Task PersistBestEffortAsync(Session session)
-    {
+            gate = _sessionLocks.GetOrAdd(session.Id, static _ => new SemaphoreSlim(1, 1));
+            if (!gate.Wait(0)) return false;
+            if (cutoff.HasValue && session.LastActiveAt >= cutoff.Value)
+            {
+                gate.Release();
+                return false;
+            }
+            _evictingSession = session;
+        }
         try
         {
-            await PersistAsync(session, CancellationToken.None);
+            var previousState = session.State;
+            session.State = SessionState.Expired;
+            try
+            {
+                await PersistAsync(session, ct, sessionLockHeld: true).ConfigureAwait(false);
+            }
+            catch
+            {
+                session.State = previousState;
+                throw;
+            }
+            if (!_active.TryRemove(new KeyValuePair<string, Session>(session.Id, session))) return false;
+            Interlocked.Decrement(ref _activeCount);
+            _metrics?.IncrementSessionEvictions();
+            return true;
         }
-        catch (Exception ex)
+        finally
         {
-            _logger?.LogWarning(ex, "Best-effort persistence failed for session {SessionId}", session.Id);
+            lock (_sessionLocks)
+            {
+                _evictingSession = null;
+                _lockLastUsed[session.Id] = DateTimeOffset.UtcNow;
+                gate.Release();
+            }
         }
     }
 
@@ -481,55 +445,34 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
         if (string.IsNullOrWhiteSpace(sessionId))
             throw new ArgumentException("sessionId must be set.", nameof(sessionId));
 
-        var gate = _sessionLocks.GetOrAdd(sessionId, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(ct);
+        SemaphoreSlim gate;
+        Task wait;
+        lock (_sessionLocks)
+        {
+            gate = _sessionLocks.GetOrAdd(sessionId, static _ => new SemaphoreSlim(1, 1));
+            wait = gate.WaitAsync(ct);
+        }
+        await wait;
         _lockLastUsed[sessionId] = DateTimeOffset.UtcNow;
         return new SessionLockLease(this, sessionId, gate);
     }
 
     public void CleanupSessionLocksOnce(DateTimeOffset now, TimeSpan orphanThreshold)
     {
-        foreach (var kvp in _sessionLocks)
+        lock (_sessionLocks)
         {
-            var sessionKey = kvp.Key;
-            var semaphore = kvp.Value;
-
-            _lockLastUsed.TryAdd(sessionKey, now);
-
-            if (IsActive(sessionKey))
+            foreach (var (id, gate) in _sessionLocks)
             {
-                _lockLastUsed[sessionKey] = now;
-                continue;
-            }
-
-            var lastUsed = _lockLastUsed.GetValueOrDefault(sessionKey, now);
-            var isOrphaned = (now - lastUsed) > orphanThreshold;
-            if (!isOrphaned || semaphore.CurrentCount != 1 || !semaphore.Wait(0))
-                continue;
-
-            var removed = false;
-            try
-            {
-                if (IsActive(sessionKey))
+                var lastUsed = _lockLastUsed.GetOrAdd(id, now);
+                if (IsActive(id))
                 {
-                    _lockLastUsed[sessionKey] = now;
+                    _lockLastUsed[id] = now;
                     continue;
                 }
-
-                if (_sessionLocks.TryRemove(sessionKey, out var removedSemaphore))
-                {
-                    removed = true;
-                    _lockLastUsed.TryRemove(sessionKey, out _);
-                    try { removedSemaphore.Release(); } catch { }
-                    removedSemaphore.Dispose();
-                }
-            }
-            finally
-            {
-                if (!removed)
-                {
-                    try { semaphore.Release(); } catch { }
-                }
+                if (now - lastUsed <= orphanThreshold || !gate.Wait(0)) continue;
+                _sessionLocks.TryRemove(id, out _);
+                _lockLastUsed.TryRemove(id, out _);
+                gate.Dispose();
             }
         }
     }
@@ -559,23 +502,8 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
         if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
             return;
 
-        var pending = _backgroundPersists.Values.ToArray();
-        if (pending.Length > 0)
-        {
-            try
-            {
-                await Task.WhenAll(pending);
-            }
-            catch
-            {
-                // Individual best-effort tasks already log their failures.
-            }
-        }
-
         DisposeSessionLocks();
         _admissionGate.Dispose();
-
-        _backgroundPersists.Clear();
 
         switch (_store)
         {
@@ -590,26 +518,6 @@ public sealed class SessionManager : IAsyncDisposable, IDisposable
 
     public void Dispose()
         => DisposeAsync().AsTask().GetAwaiter().GetResult();
-
-    private void QueueBestEffortPersist(Session session)
-    {
-        var opId = Interlocked.Increment(ref _backgroundPersistSequence);
-        var persistTask = PersistBestEffortAsync(session);
-        _backgroundPersists[opId] = persistTask;
-        _ = persistTask.ContinueWith(
-            static (_, state) =>
-            {
-                var tuple = (BackgroundPersistState)state!;
-                Task? removedTask = null;
-                tuple.Pending.TryRemove(tuple.OpId, out removedTask);
-            },
-            state: new BackgroundPersistState(_backgroundPersists, opId),
-            cancellationToken: CancellationToken.None,
-            continuationOptions: TaskContinuationOptions.ExecuteSynchronously,
-            scheduler: TaskScheduler.Default);
-    }
-
-    private sealed record BackgroundPersistState(ConcurrentDictionary<long, Task> Pending, long OpId);
 
     private sealed class SessionLockLease(SessionManager owner, string sessionId, SemaphoreSlim gate) : IAsyncDisposable
     {

@@ -200,6 +200,9 @@ internal sealed class GatewayAutomationService
     public ValueTask MarkRunRunningAsync(AutomationDefinition automation, InboundMessage message, CancellationToken ct)
         => _runCoordinator.MarkRunningAsync(automation, message, ct);
 
+    public ValueTask RecordDeliveryAsync(string automationId, string runId, DateTimeOffset deliveredAt, CancellationToken ct)
+        => _store.RecordDeliveryAsync(automationId, runId, deliveredAt, ct);
+
     public Task FinalizeRunAsync(
         AutomationDefinition automation,
         InboundMessage message,
@@ -528,7 +531,7 @@ internal sealed class GatewayAutomationService
                 ChannelId = job.ChannelId,
                 RecipientId = job.RecipientId,
                 Subject = job.Subject,
-                AutomationId = job.AutomationId ?? GetLegacyAutomationId(job),
+                AutomationId = GetLegacyAutomationId(job),
                 AutomationTriggerSource = job.AutomationTriggerSource ?? AutomationRunTriggerSources.Schedule,
                 Timezone = job.Timezone
             }));
@@ -669,8 +672,7 @@ internal sealed class GatewayAutomationService
         if (dispatch is null)
             return RunNowResult.Quarantined;
 
-        if (!pipeline.InboundWriter.TryWrite(dispatch))
-            await pipeline.InboundWriter.WriteAsync(dispatch, ct);
+        await _runCoordinator.EnqueuePreparedAsync(pipeline.InboundWriter, dispatch, ct);
 
         return new RunNowResult
         {
@@ -681,6 +683,9 @@ internal sealed class GatewayAutomationService
 
     private static string GetLegacyAutomationId(CronJobConfig job)
     {
+        if (!string.IsNullOrWhiteSpace(job.AutomationId))
+            return job.AutomationId;
+
         if (!string.IsNullOrWhiteSpace(job.Name))
             return $"legacy:{job.Name.Trim()}";
 

@@ -188,18 +188,6 @@ public enum SessionState : byte
     Expired
 }
 
-public enum SessionRunState : byte
-{
-    Idle,
-    Running,
-    Continuing,
-    Paused,
-    Blocked,
-    BudgetLimited,
-    Completed,
-    Failed
-}
-
 public sealed class BackgroundRunMetadata
 {
     public string RunId { get; set; } = string.Empty;

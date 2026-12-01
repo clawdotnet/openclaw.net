@@ -6,6 +6,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="../OpenClaw.Core/Models/SessionRunState.cs" Link="Models/SessionRunState.cs" />
     <Compile Include="../OpenClaw.Core/Models/SessionRecoveryExplanation.cs" Link="Models/SessionRecoveryExplanation.cs" />
     <Compile Include="../OpenClaw.Core/Models/AuthSessionRequest.cs" Link="Models/AuthSessionRequest.cs" />
     <PackageReference Include="Microsoft.AspNetCore.Components.WebAssembly" />

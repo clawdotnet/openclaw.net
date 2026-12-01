@@ -177,14 +177,14 @@ internal static partial class RuntimeInitializationExtensions
             new SessionStatusTool(services.SessionManager),
             new AgentsListTool(config.Delegation),
 
-            new CronTool(services.CronJobSource, services.Pipeline),
+            new CronTool(services.CronJobSource, services.CronScheduler),
             new GatewayTool(services.RuntimeMetrics, services.SessionManager, config, runtimeState),
 
             new MessageTool(services.Pipeline),
             new XSearchTool(),
             new MemoryGetTool(services.MemoryStore),
             new ProfileWriteTool(services.UserProfileStore),
-            new SessionsYieldTool(services.SessionManager, services.Pipeline, services.MemoryStore),
+            new SessionsYieldTool(services.SessionManager, services.Pipeline),
 
             new EmitTextTool(),
             new MetaSkillFillSlotsTool(),

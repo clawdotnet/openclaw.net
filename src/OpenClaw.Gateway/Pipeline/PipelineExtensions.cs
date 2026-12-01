@@ -148,6 +148,10 @@ internal static class PipelineExtensions
         // abort path responsive. Upper bound 4 workers to cap concurrent LLM pressure.
         var workerCount = Math.Max(2, Math.Min(Environment.ProcessorCount, 4));
 
+        var cleanup = GatewaySessionCleanupWorker.RunAsync(logger, runtime.SessionManager, app.Lifetime.ApplicationStopping);
+        app.Services.GetRequiredService<GatewayRuntimeShutdownCoordinator>()
+            .RegisterAsyncCleanup("session cleanup worker", _ => new ValueTask(cleanup));
+
         GatewayWorkers.Start(
             app.Lifetime,
             logger,

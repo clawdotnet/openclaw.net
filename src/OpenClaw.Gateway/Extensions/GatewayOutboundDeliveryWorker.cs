@@ -16,7 +16,8 @@ internal sealed class GatewayOutboundDeliveryWorker
         int workerCount,
         MessagePipeline pipeline,
         IReadOnlyDictionary<string, IChannelAdapter> channelAdapters,
-        HeartbeatService heartbeatService)
+        HeartbeatService heartbeatService,
+        GatewayAutomationService? automations = null)
     {
         for (var j = 0; j < workerCount; j++)
         {
@@ -34,12 +35,15 @@ internal sealed class GatewayOutboundDeliveryWorker
 
                         try
                         {
-                            if (await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping) &&
-                                heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
+                            if (!await DeliverAsync(adapter, outbound, logger, lifetime.ApplicationStopping))
+                                continue;
+
+                            var deliveredAt = DateTimeOffset.UtcNow;
+                            if (heartbeatService.IsManagedHeartbeatJob(outbound.CronJobName))
                             {
                                 try
                                 {
-                                    heartbeatService.RecordDeliverySucceeded(outbound.SessionId);
+                                    heartbeatService.RecordDeliverySucceeded(outbound.SessionId, outbound.AutomationRunId);
                                 }
                                 catch (Exception ex) when (ex is not OperationCanceledException)
                                 {
@@ -47,10 +51,16 @@ internal sealed class GatewayOutboundDeliveryWorker
                                         "Failed to persist heartbeat delivery for session {SessionId}", outbound.SessionId);
                                 }
                             }
+                            if (automations is not null && outbound.CronJobName is { } automationId && outbound.AutomationRunId is { } runId)
+                                await automations.RecordDeliveryAsync(automationId, runId, deliveredAt, CancellationToken.None);
                         }
                         catch (OperationCanceledException) when (lifetime.ApplicationStopping.IsCancellationRequested)
                         {
                             return;
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogError(ex, "Failed to persist confirmed delivery for run {RunId}", outbound.AutomationRunId);
                         }
                     }
                 }

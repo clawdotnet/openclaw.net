@@ -119,10 +119,67 @@ public sealed class SqliteFeatureStore : IAutomationStore, IUserProfileStore, IL
     public ValueTask<AutomationRunState?> GetRunStateAsync(string automationId, CancellationToken ct)
         => QuerySingleAsync("SELECT json FROM automation_runs WHERE automation_id = $id LIMIT 1;", "$id", automationId, CoreJsonContext.Default.AutomationRunState, ct);
 
-    public ValueTask SaveRunStateAsync(AutomationRunState runState, CancellationToken ct)
-        => UpsertAsync(
-            "INSERT INTO automation_runs(automation_id, json, updated_at) VALUES($id, $json, $updated_at) ON CONFLICT(automation_id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at;",
-            "$id", runState.AutomationId, JsonSerializer.Serialize(runState, CoreJsonContext.Default.AutomationRunState), ct);
+    public async ValueTask SaveRunStateAsync(AutomationRunState runState, CancellationToken ct, string? expectedQueuedRunId = null)
+    {
+        await using var conn = new SqliteConnection(ConnectionString);
+        await conn.OpenAsync(ct);
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$id", runState.AutomationId);
+        var latest = await ReadLastDeliveryAsync(cmd, ct);
+        if (latest.HasValue && !(runState.LastDeliveredAtUtc >= latest))
+            runState = runState with { LastDeliveredAtUtc = latest };
+
+        cmd.CommandText = """
+            INSERT INTO automation_runs(automation_id, json, updated_at)
+            SELECT $id, $json, $updated_at WHERE $expected IS NULL OR EXISTS (
+                SELECT 1 FROM automation_runs WHERE automation_id=$id
+                AND json_extract(json, '$.lastRunId')=$expected AND json_extract(json, '$.lifecycleState')='queued')
+            ON CONFLICT(automation_id) DO UPDATE SET json=excluded.json, updated_at=excluded.updated_at;
+            """;
+        cmd.Parameters.AddWithValue("$expected", (object?)expectedQueuedRunId ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("$json", JsonSerializer.Serialize(runState, CoreJsonContext.Default.AutomationRunState));
+        cmd.Parameters.AddWithValue("$updated_at", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        await cmd.ExecuteNonQueryAsync(ct);
+        tx.Commit();
+    }
+
+    public async ValueTask RecordDeliveryAsync(string automationId, string runId, DateTimeOffset deliveredAt, CancellationToken ct)
+    {
+        await using var conn = new SqliteConnection(ConnectionString);
+        await conn.OpenAsync(ct);
+        using var tx = conn.BeginTransaction();
+        using var cmd = conn.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.Parameters.AddWithValue("$id", automationId);
+        var latest = await ReadLastDeliveryAsync(cmd, ct);
+        cmd.Parameters.AddWithValue("$delivered", deliveredAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        cmd.Parameters.AddWithValue("$updated", DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (!(latest >= deliveredAt))
+        {
+            cmd.CommandText = """
+                UPDATE automation_runs SET json=json_set(json, '$.lastDeliveredAtUtc', $delivered), updated_at=$updated
+                WHERE automation_id=$id;
+                """;
+            await cmd.ExecuteNonQueryAsync(ct);
+        }
+
+        cmd.CommandText = """
+            UPDATE automation_run_history SET json=json_set(json, '$.lastDeliveredAtUtc', $delivered), updated_at=$updated
+            WHERE automation_id=$id AND run_id=$run AND json_extract(json, '$.lastDeliveredAtUtc') IS NULL;
+            """;
+        cmd.Parameters.AddWithValue("$run", runId);
+        await cmd.ExecuteNonQueryAsync(ct);
+        tx.Commit();
+    }
+
+    private static async ValueTask<DateTimeOffset?> ReadLastDeliveryAsync(SqliteCommand cmd, CancellationToken ct)
+    {
+        cmd.CommandText = "SELECT json_extract(json, '$.lastDeliveredAtUtc') FROM automation_runs WHERE automation_id=$id;";
+        using var reader = await cmd.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) && !reader.IsDBNull(0) ? reader.GetDateTimeOffset(0) : null;
+    }
 
     public async ValueTask<IReadOnlyList<AutomationRunRecord>> ListRunRecordsAsync(string automationId, int limit, CancellationToken ct)
     {

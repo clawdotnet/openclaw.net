@@ -136,6 +136,9 @@ internal static class AutomationRunStatusMapper
 
     public static AutomationRunState MapHeartbeatState(HeartbeatRunStatusDto status, AutomationRunState? overlay = null)
     {
+        if (overlay?.LastRunId is { } latest && !string.Equals(latest, status.RunId, StringComparison.Ordinal))
+            return overlay;
+
         var verificationStatus = status.Outcome switch
         {
             "ok" => AutomationVerificationStatuses.Verified,
@@ -168,7 +171,8 @@ internal static class AutomationRunStatusMapper
             LastCompletedAtUtc = string.Equals(lifecycleState, AutomationLifecycleStates.Completed, StringComparison.OrdinalIgnoreCase)
                 ? (overlay?.LastCompletedAtUtc ?? status.LastRunAtUtc)
                 : overlay?.LastCompletedAtUtc,
-            LastDeliveredAtUtc = overlay?.LastDeliveredAtUtc ?? status.LastDeliveredAtUtc,
+            LastDeliveredAtUtc = overlay?.LastDeliveredAtUtc is { } last && !(status.LastDeliveredAtUtc >= last)
+                ? last : status.LastDeliveredAtUtc,
             LastVerifiedSuccessAtUtc = string.Equals(verificationStatus, AutomationVerificationStatuses.Verified, StringComparison.OrdinalIgnoreCase)
                 ? (overlay?.LastVerifiedSuccessAtUtc ?? status.LastRunAtUtc)
                 : overlay?.LastVerifiedSuccessAtUtc,
@@ -180,7 +184,7 @@ internal static class AutomationRunStatusMapper
             FailureStreak = overlay?.FailureStreak ?? 0,
             UnverifiedStreak = overlay?.UnverifiedStreak ?? 0,
             NextRetryAttempt = null,
-            LastRunId = overlay?.LastRunId,
+            LastRunId = overlay?.LastRunId ?? status.RunId,
             SessionId = status.SessionId,
             MessagePreview = status.MessagePreview,
             VerificationSummary = overlay?.VerificationSummary,

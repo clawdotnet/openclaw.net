@@ -490,6 +490,7 @@ internal static partial class AdminEndpoints
             if (authResult.Failure is not null)
                 return authResult.Failure;
             var auth = authResult.Authorization!;
+            await using var lease = await runtime.SessionManager.AcquireSessionLockAsync(id, ctx.RequestAborted);
             if (await RejectUnlessSessionWriterAsync(runtime.SessionManager, id, auth, ctx.RequestAborted) is { } deleteDenied)
                 return deleteDenied;
             if (!EndpointHelpers.TryConsumeOperatorRateLimit(ctx, operations, auth, "admin.control", out var blockedByPolicyId))
@@ -501,8 +502,8 @@ internal static partial class AdminEndpoints
                 return Results.Json(new OperationStatusResponse { Success = false, Message = $"Session '{id}' not found." }, CoreJsonContext.Default.OperationStatusResponse, statusCode: StatusCodes.Status404NotFound);
 
             // Remove from active pool and persistent store
-            runtime.SessionManager.RemoveActive(id);
             await memoryStore.DeleteSessionAsync(id, ctx.RequestAborted);
+            runtime.SessionManager.RemoveActive(id);
             RecordOperatorAudit(ctx, operations, auth, "session_delete", id, $"Deleted session '{id}'.", true, before: null, after: null);
             return Results.Json(new OperationStatusResponse { Success = true, Message = $"Session '{id}' deleted." }, CoreJsonContext.Default.OperationStatusResponse);
         });

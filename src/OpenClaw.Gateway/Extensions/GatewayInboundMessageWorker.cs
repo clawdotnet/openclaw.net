@@ -67,14 +67,20 @@ internal sealed class GatewayInboundMessageWorker
                 {
                     while (pipeline.InboundReader.TryRead(out var msg))
                     {
+                        var isHeartbeat = heartbeatService.IsManagedHeartbeatJob(msg.CronJobName);
+                        var hasDispatchRunId = msg.AutomationRunId is not null;
+                        if (isHeartbeat && !hasDispatchRunId)
+                            msg = msg with { AutomationRunId = Guid.NewGuid().ToString("N") };
                         Session? session = null;
                         AutomationDefinition? automation = null;
                         IAsyncDisposable? sessionLock = null;
                         IBridgedChannelControl? bridgedAdapter = null;
+                        CancellationTokenSource? abortCts = null;
                         var bridgedTypingStarted = false;
                         long initialInputTokens = 0;
                         long initialOutputTokens = 0;
                         var automationRetryAttempt = 0;
+                        var automationFinalized = false;
                         var historyCountBefore = 0;
                         var conversationRecipientId = ResolveConversationRecipientId(msg);
                         using var processingCts = CreateProcessingCts(msg.RequestCancellation, lifetime.ApplicationStopping);
@@ -82,11 +88,12 @@ internal sealed class GatewayInboundMessageWorker
 
                         async Task FinalizeAutomationRunAsync(AutomationRunCompletion completion, CancellationToken finalizeCt)
                         {
-                            if (automation is null || automationService is null)
+                            if (automationFinalized || automation is null || automationService is null)
                                 return;
 
                             var contractIdBeforeFinalize = session?.ContractPolicy?.Id;
                             await automationService.FinalizeRunAsync(automation, msg, session, completion, finalizeCt);
+                            automationFinalized = true;
 
                             if (session is not null &&
                                 !string.Equals(contractIdBeforeFinalize, session.ContractPolicy?.Id, StringComparison.Ordinal))
@@ -125,6 +132,14 @@ internal sealed class GatewayInboundMessageWorker
                                     }, lifetime.ApplicationStopping);
                                     continue;
                                 }
+                            }
+
+                            // Channel approvals require the original requester, even when a tool addresses that session.
+                            if (msg.CrossSessionCaller is not null &&
+                                (msg.Type == "tool_approval_decision" || msg.Text.StartsWith("/approve ", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                msg.TurnReply?.TrySetResult("Approval decisions must come directly from the requesting channel.");
+                                continue;
                             }
 
                             if (string.Equals(msg.Type, "tool_approval_decision", StringComparison.Ordinal) &&
@@ -314,43 +329,41 @@ internal sealed class GatewayInboundMessageWorker
 
                             var resolvedRoute = routeResolver?.Resolve(msg.ChannelId, msg.SenderId);
 
-                            session = msg.SessionId is not null
-                                ? await sessionManager.GetOrCreateByIdAsync(msg.SessionId, msg.ChannelId, conversationRecipientId, lifetime.ApplicationStopping, msg.AuthenticatedUserId)
-                                : await sessionManager.GetOrCreateAsync(msg.ChannelId, conversationRecipientId, lifetime.ApplicationStopping, msg.AuthenticatedUserId);
-                            if (session is null)
-                                throw new InvalidOperationException("Session manager returned null session.");
-
-                            if (!SessionAccess.CanWrite(session, msg.AuthenticatedUserId, msg.AuthenticatedUserIsAdmin))
+                            var sessionKey = msg.SessionId ?? $"{msg.ChannelId}:{conversationRecipientId}";
+                            // Stop must reach the running turn before waiting on its lease.
+                            if (!msg.IsSystem && abortRegistry is not null && IsAbortCommand(msg.Text) &&
+                                sessionManager.TryGetActiveById(sessionKey) is { } running &&
+                                SessionAccess.CanWrite(running, msg.AuthenticatedUserId, msg.AuthenticatedUserIsAdmin) &&
+                                (msg.CrossSessionCaller?.CanWrite(running) ?? true) && abortRegistry.TryAbort(sessionKey))
                             {
                                 await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
                                 {
-                                    ChannelId = msg.ChannelId,
-                                    RecipientId = conversationRecipientId,
-                                    AccountId = msg.AccountId,
-                                    Text = SessionAccess.DeniedMessage,
-                                    ReplyToMessageId = msg.MessageId
-                                }, lifetime.ApplicationStopping);
+                                    ChannelId = msg.ChannelId, RecipientId = conversationRecipientId, AccountId = msg.AccountId,
+                                    Text = "Stopped.", ReplyToMessageId = msg.MessageId
+                                }, processingCt);
                                 continue;
                             }
 
-                            // Abort intercept: handle /stop, /cancel, /abort BEFORE acquiring the session lock
-                            // so the abort does not wait for the in-flight execution to release the lock.
-                            if (!msg.IsSystem && abortRegistry is not null && IsAbortCommand(msg.Text))
+                            if (automationService is not null && !string.IsNullOrWhiteSpace(msg.CronJobName))
+                                automation = await automationService.GetAsync(msg.CronJobName, processingCt);
+
+                            sessionLock = await sessionManager.AcquireSessionLockAsync(sessionKey, processingCt);
+                            session = await sessionManager.GetOrCreateByIdAsync(sessionKey, msg.ChannelId,
+                                conversationRecipientId, processingCt, msg.AuthenticatedUserId);
+                            if (!(msg.CrossSessionCaller?.CanWrite(session) ??
+                                SessionAccess.CanWrite(session, msg.AuthenticatedUserId, msg.AuthenticatedUserIsAdmin)))
                             {
-                                if (abortRegistry.TryAbort(session.Id))
+                                if (msg.CrossSessionCaller is not null)
                                 {
-                                    await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
-                                    {
-                                        ChannelId = msg.ChannelId,
-                                        RecipientId = conversationRecipientId,
-                                        AccountId = msg.AccountId,
-                                        Text = "Stopped.",
-                                        ReplyToMessageId = msg.MessageId
-                                    }, processingCt);
+                                    msg.TurnReply?.TrySetResult(SessionAccess.DeniedMessage);
                                     continue;
                                 }
-                                // No active execution — fall through to the command processor below
-                                // (which will return "There is no active execution to stop.").
+                                await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
+                                {
+                                    ChannelId = msg.ChannelId, RecipientId = conversationRecipientId, AccountId = msg.AccountId,
+                                    Text = SessionAccess.DeniedMessage, ReplyToMessageId = msg.MessageId
+                                }, processingCt);
+                                continue;
                             }
 
                             if (resolvedRoute is not null)
@@ -398,26 +411,25 @@ internal sealed class GatewayInboundMessageWorker
                             initialInputTokens = session.TotalInputTokens;
                             initialOutputTokens = session.TotalOutputTokens;
 
-                            sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, processingCt);
-
                             if (TurnIdentity.Apply(session, msg))
                                 await sessionManager.PersistAsync(session, processingCt, sessionLockHeld: true);
 
-                            if (automationService is not null && !string.IsNullOrWhiteSpace(msg.CronJobName))
-                            {
-                                automation = await automationService.GetAsync(msg.CronJobName, processingCt);
-                                if (automation is not null)
-                                {
-                                    await automationService.MarkRunRunningAsync(automation, msg, processingCt);
-                                    if (!string.IsNullOrWhiteSpace(msg.AutomationRunId))
-                                    {
-                                        var runRecord = await automationService.GetRunRecordAsync(automation.Id, msg.AutomationRunId!, processingCt);
-                                        automationRetryAttempt = runRecord?.RetryAttempt ?? 0;
-                                    }
+                            var caller = msg.CrossSessionCaller ?? msg.ContinuationCaller ?? new SessionWriteCaller(
+                                msg.AuthenticatedUserId ?? (msg.IsSystem ? session.AuthenticatedUserId ?? session.OwnerAccountId : null),
+                                msg.AuthenticatedUserIsAdmin);
+                            using var callerScope = caller.Enter();
 
-                                    if (contractGovernance is not null)
-                                        automationService.AttachRunContract(session, automation, msg.AutomationRunId, contractGovernance);
+                            if (automation is not null && automationService is not null)
+                            {
+                                await automationService.MarkRunRunningAsync(automation, msg, processingCt);
+                                if (!string.IsNullOrWhiteSpace(msg.AutomationRunId))
+                                {
+                                    var runRecord = await automationService.GetRunRecordAsync(automation.Id, msg.AutomationRunId!, processingCt);
+                                    automationRetryAttempt = runRecord?.RetryAttempt ?? 0;
                                 }
+
+                                if (contractGovernance is not null)
+                                    automationService.AttachRunContract(session, automation, msg.AutomationRunId, contractGovernance);
                             }
 
                             var (handled, cmdResponse) = await commandProcessor.TryProcessCommandAsync(
@@ -427,7 +439,8 @@ internal sealed class GatewayInboundMessageWorker
                                 sessionLockHeld: true);
                             if (handled)
                             {
-                                if (cmdResponse is not null)
+                                msg.TurnReply?.TrySetResult(cmdResponse ?? string.Empty);
+                                if (cmdResponse is not null && msg.TurnReply is null)
                                 {
                                     await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
                                     {
@@ -469,7 +482,9 @@ internal sealed class GatewayInboundMessageWorker
                             if (!shouldProceed)
                             {
                                 var shortCircuitText = mwContext.ShortCircuitResponse ?? "Request blocked.";
-                                if (msg.ChannelId == "websocket" && wsChannel.IsClientUsingEnvelopes(msg.SenderId))
+                                if (msg.TurnReply is not null)
+                                    msg.TurnReply.TrySetResult(shortCircuitText);
+                                else if (msg.ChannelId == "websocket" && wsChannel.IsClientUsingEnvelopes(msg.SenderId))
                                 {
                                     await wsChannel.SendStreamEventAsync(
                                         msg.SenderId, "assistant_message", shortCircuitText, msg.MessageId,
@@ -574,7 +589,7 @@ internal sealed class GatewayInboundMessageWorker
                                 messageText = await ResolveFileUrlMarkersAsync(messageText, mediaCache, processingCt);
                             }
 
-                            var useStreaming = ShouldUseStreaming(msg, wsChannel);
+                            var useStreaming = msg.TurnReply is null && string.IsNullOrWhiteSpace(msg.CronJobName) && ShouldUseStreaming(msg, wsChannel);
 
                             var approvalCallback = ToolApprovalCallbackFactory.Create(
                                 config,
@@ -620,7 +635,7 @@ internal sealed class GatewayInboundMessageWorker
                                 });
 
                             // Register session cancellation source so /stop can abort in-flight execution.
-                            var abortCts = abortRegistry?.Register(session.Id, processingCt);
+                            abortCts = abortRegistry?.Register(session.Id, processingCt);
                             var executionCt = abortCts?.Token ?? processingCt;
                             var callerCredentialContext = !Background.BackgroundExecutionLimiter.IsBackgroundContinuation(msg)
                                 && msg.McpCallerCredentialContext is { } messageCallerContext
@@ -756,17 +771,6 @@ internal sealed class GatewayInboundMessageWorker
                                 }
 
                                 await wsChannel.SendStreamEventAsync(msg.SenderId, "typing_stop", "", msg.MessageId, processingCt);
-
-                                if (automation is not null && automationService is not null)
-                                {
-                                    await FinalizeAutomationRunAsync(new AutomationRunCompletion
-                                    {
-                                        LastDeliveredAtUtc = DateTimeOffset.UtcNow,
-                                        InputTokens = session.TotalInputTokens - initialInputTokens,
-                                        OutputTokens = session.TotalOutputTokens - initialOutputTokens,
-                                        RetryAttempt = automationRetryAttempt
-                                    }, processingCt);
-                                }
                             }
                             else
                             {
@@ -912,6 +916,10 @@ internal sealed class GatewayInboundMessageWorker
                                             SessionId = session.Id,
                                             Text = turnResult.ContinuePrompt ?? "Continue working toward the active goal.",
                                             Type = BackgroundMessageTypes.AutoContinue,
+                                            CrossSessionCaller = msg.CrossSessionCaller,
+                                            ContinuationCaller = caller,
+                                            AuthenticatedUserId = caller.AccountId,
+                                            AuthenticatedUserIsAdmin = caller.IsAdmin,
                                             IsSystem = true,
                                             BackgroundRunId = session.BackgroundRun.RunId,
                                             BackgroundContinuationSequence = session.BackgroundRun.ContinuationSequence
@@ -974,8 +982,8 @@ internal sealed class GatewayInboundMessageWorker
                                 var inputTokenDelta = session.TotalInputTokens - initialInputTokens;
                                 var outputTokenDelta = session.TotalOutputTokens - initialOutputTokens;
                                 var suppressHeartbeatDelivery = heartbeatService.ShouldSuppressResult(msg.CronJobName, responseText);
-                                if (heartbeatService.IsManagedHeartbeatJob(msg.CronJobName))
-                                    heartbeatService.RecordResult(session, responseText, suppressHeartbeatDelivery, inputTokenDelta, outputTokenDelta);
+                                if (isHeartbeat)
+                                    heartbeatService.RecordResult(session, responseText, suppressHeartbeatDelivery, inputTokenDelta, outputTokenDelta, msg.AutomationRunId);
 
                                 if (session.VerboseMode)
                                 {
@@ -1014,21 +1022,7 @@ internal sealed class GatewayInboundMessageWorker
                                     }
                                 }
 
-                                if (!suppressHeartbeatDelivery)
-                                {
-                                    await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
-                                    {
-                                        ChannelId = msg.ChannelId,
-                                        RecipientId = conversationRecipientId,
-                                        AccountId = msg.AccountId,
-                                        Text = responseText,
-                                        SessionId = session.Id,
-                                        CronJobName = msg.CronJobName,
-                                        Subject = msg.Subject,
-                                        ReplyToMessageId = msg.MessageId
-                                    }, processingCt);
-                                }
-
+                                msg.TurnReply?.TrySetResult(responseText);
                                 if (automation is not null && automationService is not null)
                                 {
                                     var signalSeverity = heartbeatService.IsManagedHeartbeatJob(msg.CronJobName)
@@ -1040,11 +1034,26 @@ internal sealed class GatewayInboundMessageWorker
                                     await FinalizeAutomationRunAsync(new AutomationRunCompletion
                                     {
                                         DeliverySuppressed = suppressHeartbeatDelivery,
-                                        LastDeliveredAtUtc = suppressHeartbeatDelivery ? null : DateTimeOffset.UtcNow,
                                         InputTokens = inputTokenDelta,
                                         OutputTokens = outputTokenDelta,
                                         RetryAttempt = automationRetryAttempt,
                                         SignalSeverity = signalSeverity
+                                    }, processingCt);
+                                }
+
+                                if (!suppressHeartbeatDelivery && msg.TurnReply is null)
+                                {
+                                    await pipeline.OutboundWriter.WriteAsync(new OutboundMessage
+                                    {
+                                        ChannelId = msg.ChannelId,
+                                        RecipientId = conversationRecipientId,
+                                        AccountId = msg.AccountId,
+                                        Text = responseText,
+                                        SessionId = session.Id,
+                                        CronJobName = msg.CronJobName,
+                                        AutomationRunId = msg.AutomationRunId,
+                                        Subject = msg.Subject,
+                                        ReplyToMessageId = msg.MessageId
                                     }, processingCt);
                                 }
                             }
@@ -1083,7 +1092,7 @@ internal sealed class GatewayInboundMessageWorker
                             {
                                 var inputTokenDelta = session is null ? 0 : session.TotalInputTokens - initialInputTokens;
                                 var outputTokenDelta = session is null ? 0 : session.TotalOutputTokens - initialOutputTokens;
-                                heartbeatService.RecordError(session, ex, inputTokenDelta, outputTokenDelta);
+                                heartbeatService.RecordError(session, ex, inputTokenDelta, outputTokenDelta, msg.AutomationRunId);
                             }
 
                             if (session is not null)
@@ -1114,6 +1123,8 @@ internal sealed class GatewayInboundMessageWorker
                             try
                             {
                                 const string errorText = "Internal error.";
+                                if (msg.TurnReply?.TrySetResult(errorText) == true)
+                                    continue;
                                 if (msg.ChannelId == "websocket" && wsChannel.IsClientUsingEnvelopes(msg.SenderId))
                                 {
                                     await wsChannel.SendStreamEventAsync(
@@ -1141,7 +1152,8 @@ internal sealed class GatewayInboundMessageWorker
                         }
                         finally
                         {
-                            if (session is not null)
+                            msg.TurnReply?.TrySetResult("Error: the target turn ended without a response.");
+                            if (abortCts is not null && session is not null)
                                 abortRegistry?.Unregister(session.Id);
 
                             if (bridgedAdapter is not null && bridgedTypingStarted)
@@ -1161,8 +1173,10 @@ internal sealed class GatewayInboundMessageWorker
                                 }
                             }
 
-                            cronScheduler?.MarkJobCompleted(msg.CronJobName);
-                            automationService?.MarkRunCompleted(msg.CronJobName);
+                            if (msg.ScheduledDispatchAt is { } dispatchedAt && msg.CronJobName is { } jobId)
+                                cronScheduler?.MarkScheduledDispatchCompleted(jobId, dispatchedAt);
+                            else if (hasDispatchRunId)
+                                automationService?.MarkRunCompleted(msg.CronJobName);
 
                             if (sessionLock is not null)
                                 await sessionLock.DisposeAsync();

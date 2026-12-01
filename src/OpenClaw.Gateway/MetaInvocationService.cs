@@ -28,56 +28,36 @@ public sealed class MetaInvocationService(
         if (!SessionAccess.CanWrite(session, accountId, isAdmin))
             return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
 
-        session = await sessionManager.GetOrCreateByIdAsync(
-            session.Id,
-            session.ChannelId,
-            session.SenderId,
-            cancellationToken,
-            session.OwnerAccountId);
-
         var requestJson = JsonSerializer.SerializeToUtf8Bytes(
             request,
             MetaInvocationJsonContext.Default.MetaSkillInvocationRequest);
         var requestHash = Convert.ToHexString(SHA256.HashData(requestJson));
+        // Replays, including a running invocation, should return without waiting for its session lease.
+        using var admission = await store.AcquireAdmissionAsync(callerId, idempotencyKey, cancellationToken);
+        var existing = await store.FindAsync(callerId, idempotencyKey, requestHash, cancellationToken);
+        if (existing is not null)
+            return Replay(existing);
+
+        await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
+        session = await sessionManager.GetOrCreateByIdAsync(
+            session.Id, session.ChannelId, session.SenderId, cancellationToken, session.OwnerAccountId);
+        if (!SessionAccess.CanWrite(session, accountId, isAdmin))
+            return new MetaInvocationExecutionResult(StatusCodes.Status403Forbidden, Error: SessionAccess.DeniedMessage);
+
+        // Only claim a key once execution is admitted. Another request can claim it during admission.
         var claim = await store.BeginOrGetAsync(callerId, idempotencyKey, requestHash, cancellationToken);
-
-        if (claim.Kind == MetaInvocationClaimKind.Conflict)
-        {
-            return new MetaInvocationExecutionResult(
-                StatusCodes.Status409Conflict,
-                Error: "Idempotency-Key was already used for a different request.");
-        }
-
-        if (claim.Kind == MetaInvocationClaimKind.Existing)
-        {
-            var statusCode = claim.Record.Status switch
-            {
-                MetaInvocationStatus.Running => StatusCodes.Status202Accepted,
-                MetaInvocationStatus.Completed => StatusCodes.Status200OK,
-                MetaInvocationStatus.Uncertain => StatusCodes.Status409Conflict,
-                _ => throw new InvalidOperationException($"Unsupported meta invocation status '{claim.Record.Status}'.")
-            };
-            return new MetaInvocationExecutionResult(statusCode, ToResponse(claim.Record));
-        }
+        // Wake duplicates as soon as the durable status is visible, while this turn still owns the session.
+        admission.Dispose();
+        if (claim.Kind != MetaInvocationClaimKind.Started)
+            return Replay(claim);
 
         try
         {
-            await using var sessionLock = await sessionManager.AcquireSessionLockAsync(session.Id, cancellationToken);
-            if (!SessionAccess.CanWrite(session, accountId, isAdmin))
-            {
-                const string denied = "Session ownership changed before invocation execution.";
-                var error = await TryMarkUncertainAsync(callerId, idempotencyKey, denied, claim.Record.InvocationId)
-                    ? denied
-                    : $"{denied} Invocation state could not be persisted.";
-                return new MetaInvocationExecutionResult(
-                    StatusCodes.Status409Conflict,
-                    ToResponse(claim.Record with { Status = MetaInvocationStatus.Uncertain, Error = error }, result: null));
-            }
-
             var authenticatedUserId = session.AuthenticatedUserId;
             string result;
             try
             {
+                using var callerScope = new SessionWriteCaller(accountId, isAdmin).Enter();
                 session.AuthenticatedUserId = accountId;
                 result = await agentRuntime.InvokeMetaSkillAsync(session, request.Skill, request.Input, cancellationToken);
             }
@@ -121,6 +101,25 @@ public sealed class MetaInvocationService(
                 StatusCodes.Status409Conflict,
                 ToResponse(claim.Record with { Status = MetaInvocationStatus.Uncertain, Error = error }, result: null));
         }
+    }
+
+    private static MetaInvocationExecutionResult Replay(MetaInvocationClaim claim)
+    {
+        if (claim.Kind == MetaInvocationClaimKind.Conflict)
+        {
+            return new MetaInvocationExecutionResult(
+                StatusCodes.Status409Conflict,
+                Error: "Idempotency-Key was already used for a different request.");
+        }
+
+        var statusCode = claim.Record.Status switch
+        {
+            MetaInvocationStatus.Running => StatusCodes.Status202Accepted,
+            MetaInvocationStatus.Completed => StatusCodes.Status200OK,
+            MetaInvocationStatus.Uncertain => StatusCodes.Status409Conflict,
+            _ => throw new InvalidOperationException($"Unsupported meta invocation status '{claim.Record.Status}'.")
+        };
+        return new MetaInvocationExecutionResult(statusCode, ToResponse(claim.Record));
     }
 
     private async Task<bool> TryMarkUncertainAsync(

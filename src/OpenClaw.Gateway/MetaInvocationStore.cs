@@ -10,6 +10,7 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
     private readonly string _lockPath;
     private readonly int _retentionDays;
     private readonly ConcurrentDictionary<Guid, FileStream> _activeLeases = new();
+    private readonly ConcurrentDictionary<(string Caller, string Key), AdmissionLease> _admissions = new();
 
     public MetaInvocationStore(string storagePath, int retentionDays)
     {
@@ -31,11 +32,41 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         return Task.CompletedTask;
     }
 
+    internal async ValueTask<IDisposable> AcquireAdmissionAsync(string callerId, string key, CancellationToken ct)
+    {
+        var identity = (callerId, key);
+        var lease = new AdmissionLease(this, identity);
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var current = _admissions.GetOrAdd(identity, lease);
+            if (current == lease)
+                return lease;
+            await current.Released.Task.WaitAsync(ct);
+        }
+    }
+
+    private sealed class AdmissionLease(MetaInvocationStore store, (string Caller, string Key) key) : IDisposable
+    {
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Dispose()
+        {
+            if (store._admissions.TryRemove(new KeyValuePair<(string, string), AdmissionLease>(key, this)))
+                Released.TrySetResult();
+        }
+    }
+
     public async Task<MetaInvocationClaim> BeginOrGetAsync(
-        string callerId,
-        string idempotencyKey,
-        string requestHash,
-        CancellationToken cancellationToken)
+        string callerId, string idempotencyKey, string requestHash, CancellationToken cancellationToken)
+        => (await FindOrClaimAsync(callerId, idempotencyKey, requestHash, create: true, cancellationToken))!;
+
+    internal Task<MetaInvocationClaim?> FindAsync(
+        string callerId, string idempotencyKey, string requestHash, CancellationToken cancellationToken)
+        => FindOrClaimAsync(callerId, idempotencyKey, requestHash, create: false, cancellationToken);
+
+    private async Task<MetaInvocationClaim?> FindOrClaimAsync(
+        string callerId, string idempotencyKey, string requestHash, bool create, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(callerId);
         ArgumentException.ThrowIfNullOrWhiteSpace(idempotencyKey);
@@ -50,17 +81,20 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         var existingIndex = records.FindIndex(record =>
             string.Equals(record.CallerId, callerId, StringComparison.Ordinal) &&
             string.Equals(record.IdempotencyKey, idempotencyKey, StringComparison.Ordinal));
+        if (removed && (!create || existingIndex >= 0))
+            await SaveAsync(records, cancellationToken);
+
         if (existingIndex >= 0)
         {
-            if (removed)
-                await SaveAsync(records, cancellationToken);
-
             var existing = records[existingIndex];
             var kind = string.Equals(existing.RequestHash, requestHash, StringComparison.Ordinal)
                 ? MetaInvocationClaimKind.Existing
                 : MetaInvocationClaimKind.Conflict;
             return new MetaInvocationClaim(kind, existing);
         }
+
+        if (!create)
+            return null;
 
         var record = new MetaInvocationRecord(
             callerId,

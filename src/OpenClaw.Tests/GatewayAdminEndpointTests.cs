@@ -5177,6 +5177,39 @@ public sealed partial class GatewayAdminEndpointTests
     }
 
     [Fact]
+    public async Task RunNowAsync_WhenPulseUsesResidentSession_ShouldRunWithoutPreviousCallerIdentity()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);
+        var session = await harness.Runtime.SessionManager.GetOrCreateByIdAsync("main", "test", "user", ct);
+        session.AuthenticatedUserId = "interactive-user";
+        var config = new GatewayConfig { Memory = new() { StoragePath = harness.StoragePath } };
+        var startup = new GatewayStartupContext
+        {
+            Config = config, WorkspacePath = harness.StoragePath, IsNonLoopbackBind = true,
+            RuntimeState = new() { RequestedMode = "jit", EffectiveMode = GatewayRuntimeMode.Jit, DynamicCodeSupported = true }
+        };
+        using var service = new RuntimePulseService(config, startup, new GatewayRuntimeHolder { Runtime = harness.Runtime },
+            harness.Runtime.Operations.RuntimeEvents, harness.Runtime.RuntimeMetrics, NullLogger<RuntimePulseService>.Instance);
+        using var outerScope = new SessionWriteCaller("interactive-user", true).Enter();
+        string? observedIdentity = "not-called";
+        SessionWriteCaller? observedCaller = null;
+        harness.Runtime.AgentRuntime.RunAsync(session, Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            observedIdentity = session.AuthenticatedUserId;
+            observedCaller = SessionWriteCaller.ForTool(session);
+            return Task.FromResult("HEARTBEAT_OK");
+        });
+
+        var response = await service.RunNowAsync("check", ct);
+        Assert.True(response.Success);
+        Assert.Null(observedIdentity);
+        Assert.Equal(new SessionWriteCaller(null, false), observedCaller);
+        Assert.Equal("interactive-user", session.AuthenticatedUserId);
+        Assert.True(SessionWriteCaller.ForTool(session).IsAdmin);
+    }
+
+    [Fact]
     public async Task PulseRunNextHeartbeat_RejectsEmptyText()
     {
         await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);

@@ -46,8 +46,6 @@ internal static class GatewayWorkers
         MediaCacheStore? mediaCache = null,
         SessionAbortRegistry? abortRegistry = null)
     {
-        new GatewaySessionCleanupWorker().Start(lifetime, logger, sessionManager);
-
         // Start background session recovery if enabled
         if (config.BackgroundExecution.Enabled && config.BackgroundExecution.AutoResumeOnStartup)
         {
@@ -102,7 +100,8 @@ internal static class GatewayWorkers
             workerCount,
             pipeline,
             channelAdapters,
-            heartbeatService);
+            heartbeatService,
+            automationService);
     }
 
     internal static void CleanupSessionLocksOnce(

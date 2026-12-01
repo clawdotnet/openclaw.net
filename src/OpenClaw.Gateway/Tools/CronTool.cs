@@ -12,12 +12,12 @@ namespace OpenClaw.Gateway.Tools;
 internal sealed class CronTool : IToolWithContext
 {
     private readonly ICronJobSource _cronSource;
-    private readonly MessagePipeline _pipeline;
+    private readonly CronScheduler _scheduler;
 
-    public CronTool(ICronJobSource cronSource, MessagePipeline pipeline)
+    public CronTool(ICronJobSource cronSource, CronScheduler scheduler)
     {
         _cronSource = cronSource;
-        _pipeline = pipeline;
+        _scheduler = scheduler;
     }
 
     public string Name => "cron";
@@ -97,19 +97,12 @@ internal sealed class CronTool : IToolWithContext
         if (job is null)
             return $"Job '{name}' not found.";
 
-        var message = new InboundMessage
-        {
-            ChannelId = job.ChannelId ?? "cron",
-            SenderId = "cron",
-            SessionId = job.SessionId ?? $"cron:{job.Name}",
-            CronJobName = job.Name,
-            Text = job.Prompt,
-            Subject = job.Subject,
-            IsSystem = true,
-        };
-
-        await _pipeline.InboundWriter.WriteAsync(message, ct);
-        return $"Job '{name}' triggered for immediate execution.";
+        var queued = await _scheduler.RunNowAsync(job, ct);
+        if (queued is null)
+            return $"Job '{name}' was skipped.";
+        return queued.AutomationRunId is { } runId
+            ? $"Job '{name}' queued for immediate execution (run {runId})."
+            : $"Job '{name}' queued for immediate execution.";
     }
 
     private static string? GetString(JsonElement root, string property)

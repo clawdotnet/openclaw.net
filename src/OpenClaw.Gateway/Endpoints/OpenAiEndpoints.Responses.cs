@@ -2,6 +2,7 @@ using System.Text.Json;
 using OpenClaw.Agent;
 using OpenClaw.Core.Middleware;
 using OpenClaw.Core.Models;
+using OpenClaw.Core.Sessions;
 using OpenClaw.Gateway.Bootstrap;
 using OpenClaw.Gateway.Composition;
 
@@ -67,10 +68,11 @@ internal static partial class OpenAiEndpoints
             var requestId = $"oai-resp:{Guid.NewGuid():N}";
             var caller = EndpointHelpers.ResolveCaller(ctx, startup);
             var accountId = caller.AccountId;
-            var session = stableBinding is not null
-                ? await runtime.SessionManager.GetOrCreateByIdAsync(BuildScopedStableSessionId(stableBinding), "openai-responses", requesterKey, ctx.RequestAborted, accountId)
-                : await runtime.SessionManager.GetOrCreateAsync("openai-responses", requestId, ctx.RequestAborted, accountId);
-            IAsyncDisposable? stableSessionLock = null;
+            var sessionKey = stableBinding is null ? $"openai-responses:{requestId}" : BuildScopedStableSessionId(stableBinding);
+            await using var turnLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionKey, ctx.RequestAborted);
+            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionKey, "openai-responses",
+                stableBinding is null ? requestId : requesterKey, ctx.RequestAborted, accountId);
+            using var callerScope = new SessionWriteCaller(accountId, caller.IsAdmin).Enter();
             var persistStableSessionOnExit = false;
             ToolApprovalCallback? approvalCallback = null;
 
@@ -78,7 +80,6 @@ internal static partial class OpenAiEndpoints
             {
                 if (stableBinding is not null)
                 {
-                    stableSessionLock = await runtime.SessionManager.AcquireSessionLockAsync(session.Id, ctx.RequestAborted);
                     if (!TryEnsureStableSessionBinding(session, stableBinding, out var bindingError))
                     {
                         ctx.Response.StatusCode = StatusCodes.Status409Conflict;
@@ -619,8 +620,7 @@ internal static partial class OpenAiEndpoints
                     runtime.SessionManager,
                     session,
                     isStableSession: stableBinding is not null,
-                    persistStableSession: persistStableSessionOnExit,
-                    stableSessionLock);
+                    persistStableSession: persistStableSessionOnExit);
             }
         });
     }

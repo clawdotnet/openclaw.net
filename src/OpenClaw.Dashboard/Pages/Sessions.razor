@@ -1166,7 +1166,7 @@
             var totalOutputTokens = ReadJsonInt64(el, "totalOutputTokens");
             var totalCacheReadTokens = ReadJsonInt64(el, "totalCacheReadTokens");
             var totalCacheWriteTokens = ReadJsonInt64(el, "totalCacheWriteTokens");
-            var runState = ReadJsonString(el, "runState");
+            var runState = OpenClaw.Core.Models.SessionRunStateReader.Read(el);
             var backgroundRunObjective = ReadJsonString(el, "backgroundRunObjective");
             var backgroundContinuationCount = ReadJsonInt32(el, "backgroundContinuationCount");
 
@@ -1246,7 +1246,7 @@
         var totalOutputTokens = ReadJsonInt64(sessionEl, "totalOutputTokens");
         var totalCacheReadTokens = ReadJsonInt64(sessionEl, "totalCacheReadTokens");
         var totalCacheWriteTokens = ReadJsonInt64(sessionEl, "totalCacheWriteTokens");
-        var runState = ReadJsonString(sessionEl, "runState");
+        var runState = OpenClaw.Core.Models.SessionRunStateReader.Read(sessionEl);
         var backgroundRunObjective = default(string?);
         var backgroundContinuationCount = 0;
         if (sessionEl.TryGetProperty("backgroundRun", out var bgRun)

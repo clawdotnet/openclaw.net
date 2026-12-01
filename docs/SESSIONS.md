@@ -29,19 +29,19 @@ The manager's public surface that matters for the lifecycle:
 
 | Method | Purpose | File ref |
 | --- | --- | --- |
-| `GetOrCreateAsync(channelId, senderId, ct)` | Default admission path. Key = `channelId:senderId`. | [line 45](../src/OpenClaw.Core/Sessions/SessionManager.cs#L45) |
-| `GetOrCreateByIdAsync(sessionId, channelId, senderId, ct)` | Admission with an explicit ID. Used by `sessions_spawn`, cron, webhooks. | [line 55](../src/OpenClaw.Core/Sessions/SessionManager.cs#L55) |
-| `TryGetActiveById(sessionId)` | Non-allocating active-cache lookup. Used by `sessions_yield` polling. | [line 273](../src/OpenClaw.Core/Sessions/SessionManager.cs#L273) |
-| `LoadAsync(sessionId, ct)` | Active cache with store fallback. | [line 297](../src/OpenClaw.Core/Sessions/SessionManager.cs#L297) |
-| `ListActiveAsync(ct)` | Snapshot of the active set (used by `sessions list`). | [line 255](../src/OpenClaw.Core/Sessions/SessionManager.cs#L255) |
-| `PersistAsync(session, ct)` | Save to store with retry/backoff (3 attempts, exponential). | [line 132](../src/OpenClaw.Core/Sessions/SessionManager.cs#L132) |
-| `RemoveActive(sessionId)` | Evict from the active cache; session remains in the store. | [line 309](../src/OpenClaw.Core/Sessions/SessionManager.cs#L309) |
-| `SweepExpiredActiveSessions()` | Bulk eviction of sessions past `_timeout`. | [line 338](../src/OpenClaw.Core/Sessions/SessionManager.cs#L338) |
-| `EnsureCapacityForAdmission()` | Called under `_admissionGate`; sweeps expired sessions, then evicts the stalest if still at `_maxSessions`. | [line 443](../src/OpenClaw.Core/Sessions/SessionManager.cs#L443) |
+| `GetOrCreateAsync(channelId, senderId, ct)` | Default admission path. Key = `channelId:senderId`. | [line 48](../src/OpenClaw.Core/Sessions/SessionManager.cs#L48) |
+| `GetOrCreateByIdAsync(sessionId, channelId, senderId, ct)` | Admission with an explicit ID. Used by `sessions_spawn`, cron, webhooks. | [line 58](../src/OpenClaw.Core/Sessions/SessionManager.cs#L58) |
+| `TryGetActiveById(sessionId)` | Direct lookup in the active session dictionary. | [line 245](../src/OpenClaw.Core/Sessions/SessionManager.cs#L245) |
+| `LoadAsync(sessionId, ct)` | Active cache with store fallback. | [line 262](../src/OpenClaw.Core/Sessions/SessionManager.cs#L262) |
+| `ListActiveAsync(ct)` | Snapshot of the active set (used by `sessions list`). | [line 227](../src/OpenClaw.Core/Sessions/SessionManager.cs#L227) |
+| `PersistAsync(session, ct)` | Save to store with retry/backoff (3 attempts, exponential). | [line 103](../src/OpenClaw.Core/Sessions/SessionManager.cs#L103) |
+| `RemoveActive(sessionId)` | Evict from the active cache; session remains in the store. | [line 274](../src/OpenClaw.Core/Sessions/SessionManager.cs#L274) |
+| `SweepExpiredActiveSessionsAsync(ct)` | Persist and evict idle sessions whose turn lock is available. | [line 306](../src/OpenClaw.Core/Sessions/SessionManager.cs#L306) |
+| `EnsureCapacityForAdmissionAsync` | At capacity, persist and evict the least recently active available session. | [SessionManager](../src/OpenClaw.Core/Sessions/SessionManager.cs) |
 
 ## Lifecycle, step by step
 
-1. **Admission.** A new message, or `sessions_spawn`, calls `GetOrCreateByIdAsync`. Fast path: if the session is already in `_active`, bump `LastActiveAt` and return it ([lines 63-67](../src/OpenClaw.Core/Sessions/SessionManager.cs#L63-L67)). Slow path: acquire `_admissionGate`, re-check the cache, then try to rehydrate from the store (`_store.GetSessionAsync` at [line 81](../src/OpenClaw.Core/Sessions/SessionManager.cs#L81)). If nothing exists yet, a new `Session { State = Active }` is constructed at [lines 104-110](../src/OpenClaw.Core/Sessions/SessionManager.cs#L104-L110). Before insertion, `EnsureCapacityForAdmission()` runs — it sweeps expired sessions first and only evicts non-expired sessions (oldest-`LastActiveAt` wins) if the cap is still breached.
+1. **Admission.** The gateway obtains the session's turn lock before loading it or applying route overrides. Admission refreshes an active session or loads its persisted history. A new session starts with an empty history.
 
 2. **Active work.** Every request that resolves a session touches `LastActiveAt`. Turns are appended to `History` as the agent produces them. Token counters are updated atomically via `AddTokenUsage` / `AddCacheUsage`. The manager takes a per-session `SemaphoreSlim` (`_sessionLocks`) when mutating state that must be serialized against persistence.
 
@@ -51,15 +51,13 @@ The manager's public surface that matters for the lifecycle:
 
 5. **Inter-session routing.** Nothing about a session is tied to a single thread or request. All session traffic flows through `MessagePipeline.InboundWriter` keyed by `SessionId`. That means every tool that wants to "talk to another session" is really just queuing an `InboundMessage` with the target session's ID — the runtime picks it up and runs that session's turn the same way a human message would.
 
-6. **Expiry and eviction.** Two forces remove sessions from the active cache:
-   - **Time.** `SweepExpiredActiveSessions` marks anything idle past `_timeout` as `Expired`, removes it from `_active`, and decrements `_activeCount`. Sweeping is triggered both on a background cadence and inside `EnsureCapacityForAdmission` before any forced eviction.
-   - **Capacity.** If admission would push `_activeCount` over `_maxSessions` after sweeping, the session with the oldest `LastActiveAt` is evicted (`RemoveActive`).
+6. **Expiry and eviction.** The periodic sweep persists idle sessions before eviction. At capacity, admission looks for the oldest session with an available turn lock. If every session is busy, the new admission fails and can be retried. A failed save leaves the session resident. The next admission for an evicted ID restores its saved history.
 
-   Eviction is **not deletion** — the session remains in the store. The next message for that ID simply takes the rehydrate path in step 1.
-
-7. **Disposal.** On shutdown, the manager awaits any in-flight background persistence tasks and disposes per-session semaphores.
+7. **Disposal.** The manager releases its session locks and backing store during shutdown.
 
 ## The tools
+
+Cross-session writes to an account-owned session require its owner or an administrator. The worker checks the originating caller again when processing the queued request. New sessions created by an authenticated spawn inherit that account as owner.
 
 ### `sessions_spawn` — fire-and-forget
 
@@ -76,7 +74,7 @@ Use when the parent does not need the child's reply to continue its own turn.
 Gateway tool defined in [src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs).
 
 - **Args**: `session_id` (required), `message` (required), `timeout_seconds` (default 60, clamped 5–300).
-- **Effect**: refuses self-yield (deadlock guard at [lines 43-44](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs#L43-L44)), snapshots `target.History.Count`, queues the message through the pipeline ([line 72](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs#L72)), then polls the target session for a new `assistant` turn past the snapshot. Poll delay starts at 500 ms and backs off to 2 s ([lines 80-85](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs#L80-L85)). If the target is evicted mid-wait, the tool falls back to the store once ([lines 91-95](../src/OpenClaw.Gateway/Tools/SessionsYieldTool.cs#L91-L95)).
+- Queues a turn for the target session and waits for that request's reply. The timeout bounds the caller's wait for queue admission and the reply. Once queued, the target turn continues if the caller times out or cancels. Yielding to the current session is rejected.
 - **Returns**: the target's assistant reply, or a timeout message.
 
 This is effectively a synchronous RPC between two sessions on top of the same async message pipeline.
@@ -103,8 +101,12 @@ All three are grouped under the `group:sessions` tool preset in [src/OpenClaw.Ga
 - **Sessions can continue in the background.** When the current turn reaches the max iteration limit (`MaxIterationsPerBatch`, default 20), `RunTurnAsync` returns `BatchLimitReached` with `ShouldContinue=true` regardless of Goal state. The Gateway initializes `BackgroundRun` on first continuation and writes a `background_auto_continue` internal message back into the pipeline. The session continues executing in bounded batches with separate concurrency limits (`MaxConcurrentBackgroundTurns`, default 3). If an active Goal is present, the continuation prompt includes goal-specific instructions. WebSocket disconnects and Channel client exits do not cancel background work. Background execution is gated by `BackgroundExecution.Enabled` (default true).
 - **Startup recovery re-enqueues runnable sessions.** Gateway startup scans the persistent store for sessions with `RunState=Running|Continuing` and an active Goal, then re-enqueues them with staggered concurrency.
 - **Eviction is a cache decision.** Hitting the active cap or going idle past the timeout removes a session from memory, not from durable storage. The next message rehydrates it.
-- **Spawn vs yield** is the async/sync axis: spawn returns immediately; yield polls for a reply with a bounded timeout.
+- **Spawn vs yield** is the async/sync axis: spawn returns immediately and yield waits for the submitted turn with a bounded timeout.
 - **Use `sessions list` / `sessions history`** when you want to introspect state without sending a message.
+
+## Transcript search
+
+For SQLite transcript searches, date filters apply to individual turns. The fallback scans all stored sessions and includes tool results. With FTS5 enabled, metadata-only saves preserve indexed turns, appends index the new turns, and edits to earlier history rebuild that session's index. The first FTS-enabled startup after upgrading builds index checkpoints for existing transcripts. Large databases can take longer to open during that migration.
 
 ## Per-turn Token Accounting
 

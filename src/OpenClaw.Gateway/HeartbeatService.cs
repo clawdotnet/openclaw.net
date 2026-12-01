@@ -259,7 +259,7 @@ internal sealed class HeartbeatService
         => IsManagedHeartbeatJob(jobName)
             && string.Equals((responseText ?? "").Trim(), "HEARTBEAT_OK", StringComparison.Ordinal);
 
-    public void RecordResult(Session session, string responseText, bool suppressed, long inputTokenDelta, long outputTokenDelta)
+    public void RecordResult(Session session, string responseText, bool suppressed, long inputTokenDelta, long outputTokenDelta, string? runId = null)
     {
         var preview = string.IsNullOrWhiteSpace(responseText)
             ? null
@@ -267,6 +267,7 @@ internal sealed class HeartbeatService
 
         var status = new HeartbeatRunStatusDto
         {
+            RunId = runId,
             Outcome = suppressed ? "ok" : "alert",
             LastRunAtUtc = DateTimeOffset.UtcNow,
             LastDeliveredAtUtc = null,
@@ -280,7 +281,7 @@ internal sealed class HeartbeatService
         SaveStatus(status);
     }
 
-    public void RecordDeliverySucceeded(string? sessionId)
+    public void RecordDeliverySucceeded(string? sessionId, string? runId = null)
     {
         if (string.IsNullOrWhiteSpace(sessionId))
             return;
@@ -290,6 +291,7 @@ internal sealed class HeartbeatService
             _cachedStatus ??= LoadStatusUnsafe();
             if (_cachedStatus is null ||
                 !string.Equals(_cachedStatus.SessionId, sessionId, StringComparison.Ordinal) ||
+                !string.Equals(_cachedStatus.RunId, runId, StringComparison.Ordinal) ||
                 _cachedStatus.DeliverySuppressed ||
                 !string.Equals(_cachedStatus.Outcome, "alert", StringComparison.OrdinalIgnoreCase))
             {
@@ -298,6 +300,7 @@ internal sealed class HeartbeatService
 
             var updated = new HeartbeatRunStatusDto
             {
+                RunId = _cachedStatus.RunId,
                 Outcome = _cachedStatus.Outcome,
                 LastRunAtUtc = _cachedStatus.LastRunAtUtc,
                 LastDeliveredAtUtc = DateTimeOffset.UtcNow,
@@ -313,10 +316,11 @@ internal sealed class HeartbeatService
         }
     }
 
-    public void RecordError(Session? session, Exception ex, long inputTokenDelta = 0, long outputTokenDelta = 0)
+    public void RecordError(Session? session, Exception ex, long inputTokenDelta = 0, long outputTokenDelta = 0, string? runId = null)
     {
         var status = new HeartbeatRunStatusDto
         {
+            RunId = runId,
             Outcome = "error",
             LastRunAtUtc = DateTimeOffset.UtcNow,
             LastDeliveredAtUtc = null,

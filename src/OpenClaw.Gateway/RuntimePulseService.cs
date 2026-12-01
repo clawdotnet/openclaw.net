@@ -187,8 +187,8 @@ internal sealed class RuntimePulseService : BackgroundService
             AppendEvent(PulseEventActions.RunStarted, "Runtime Pulse run started.", sessionId: sessionId, severity: "info");
             _metrics.IncrementPulseRuns();
             var sw = Stopwatch.StartNew();
-            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "pulse", "runtime-pulse", ct);
-            await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(session.Id, ct);
+            await using var sessionLock = await runtime.SessionManager.AcquireSessionLockAsync(sessionId, ct);
+            var session = await runtime.SessionManager.GetOrCreateByIdAsync(sessionId, "pulse", "runtime-pulse", ct, ownerAccountId: null);
 
             List<ChatTurn>? isolatedHistory = null;
             string? originalModel = null;
@@ -203,15 +203,19 @@ internal sealed class RuntimePulseService : BackgroundService
                 session.ModelOverride = config.Model;
             }
 
+            var previousIdentity = session.AuthenticatedUserId;
             string output;
             long inputBefore = session.TotalInputTokens;
             long outputBefore = session.TotalOutputTokens;
             try
             {
+                using var pulseScope = new SessionWriteCaller(null, false).Enter();
+                session.AuthenticatedUserId = null;
                 output = await runtime.AgentRuntime.RunAsync(session, prompt, ct);
             }
             finally
             {
+                session.AuthenticatedUserId = previousIdentity;
                 if (!string.IsNullOrWhiteSpace(config.Model))
                     session.ModelOverride = originalModel;
                 if (isolatedHistory is not null)
