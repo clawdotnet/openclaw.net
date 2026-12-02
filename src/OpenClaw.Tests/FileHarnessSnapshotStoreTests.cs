@@ -10,7 +10,7 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("openclaw-harness-");
-    private string StorePath => Path.Combine(_root.FullName, "snapshots");
+    private string StorePath => Path.Join(_root.FullName, "snapshots");
 
     [Fact]
     public async Task SaveAsync_WhenSnapshotIsNew_ShouldRoundTripWithoutSourceText()
@@ -147,8 +147,8 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
         var second = Snapshot("another prompt");
         await store.SaveAsync(first, Ct);
         await store.SaveAsync(second, Ct);
-        await File.WriteAllTextAsync(Path.Combine(StorePath, "notes.json"), "{}", Ct);
-        await File.WriteAllTextAsync(Path.Combine(StorePath, EmptyId + ".tmp"), "{}", Ct);
+        await File.WriteAllTextAsync(Path.Join(StorePath, "notes.json"), "{}", Ct);
+        await File.WriteAllTextAsync(Path.Join(StorePath, EmptyId + ".tmp"), "{}", Ct);
 
         Assert.Equal(new[] { first.Id, second.Id }.Order(StringComparer.Ordinal), await store.ListIdsAsync(Ct));
     }
@@ -198,7 +198,7 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
         using var store = new FileHarnessSnapshotStore(StorePath);
         var snapshot = Snapshot();
         await store.SaveAsync(snapshot, Ct);
-        var external = Path.Combine(_root.FullName, "other.json");
+        var external = Path.Join(_root.FullName, "other.json");
         File.Move(FilePath(snapshot), external);
         File.CreateSymbolicLink(FilePath(snapshot), external);
 
@@ -226,5 +226,5 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
             .AddContent(HarnessSnapshotInputKinds.SystemPrompt, "base", prompt)
             .Build(DateTimeOffset.UnixEpoch);
 
-    private string FilePath(HarnessSnapshot snapshot) => Path.Combine(StorePath, snapshot.Id + ".json");
+    private string FilePath(HarnessSnapshot snapshot) => Path.Join(StorePath, snapshot.Id + ".json");
 }

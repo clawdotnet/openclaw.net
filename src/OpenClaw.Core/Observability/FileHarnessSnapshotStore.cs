@@ -178,7 +178,8 @@ public sealed class FileHarnessSnapshotStore : IHarnessSnapshotStore, IDisposabl
         }
     }
 
-    private string SnapshotPath(string id) => Path.Combine(_directory, id + ".json");
+    // Callers validate the ID before using it as a filename. Join retains the configured base path.
+    private string SnapshotPath(string id) => Path.Join(_directory, id + ".json");
 
     private void EnsurePrivateDirectory()
     {
