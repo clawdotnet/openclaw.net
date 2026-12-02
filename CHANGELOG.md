@@ -6,6 +6,7 @@ All notable changes to this project are tracked in this file.
 
 ### Release Engineering
 
+- Added Core harness snapshot contracts, deterministic hashing, and a private manifest store for future runtime attribution.
 - Standardized the desktop product name as AgentQi Companion while preserving OpenClaw.NET runtime, package, protocol, and storage identities.
 - Added a release-blocking desktop first-success contract covering Companion preset persistence, shared preset capabilities, sequential multi-tool selection, and an Ollama-compatible tool round trip.
 - Added a release documentation gate that rejects tags still described as future or unavailable work, and updated v0.3.0 availability guidance.
