@@ -23,11 +23,11 @@ missing
 ...repeat for each missing input...
 ```
 
-The first 32 hexadecimal characters of that hash form the ID suffix. Runtime is `native` or `maf`. Coverage is derived from the missing-input list. Creation time and UTF-16 content length are descriptive metadata outside the digest. `HarnessCanonicalJson` sorts object keys before hashing a typed configuration value, preserving array order and numeric spelling. Duplicate object keys are rejected.
+The first 32 hexadecimal characters of that hash form the ID suffix. Runtime is `native` or `maf`. Coverage is derived from the missing-input list. Creation time and UTF-16 content length are descriptive hints outside the digest. Verification does not authenticate these fields; use independent trusted data for retention and audit attribution. `HarnessCanonicalJson` sorts object keys before hashing a typed configuration value, preserving array order and numeric spelling. Duplicate object keys are rejected.
 
 ## Private storage
 
-Use one store instance for writes to a dedicated application-owned directory. Each manifest is capped at 1 MiB and validated on load. The default capacity is 1,000 manifests. At capacity the store keeps existing files and requires an operator to prune them. On Unix, new directories and files use owner-only permissions, and the store refuses a shared directory. On Windows, use an application data location with a private inherited ACL. A manifest contains labels and hashes, so keep it private and exclude credentials, endpoint URLs, filesystem paths, and raw input content. Hashes can retain identifying information.
+Use one store instance for writes to a dedicated application-owned directory. Each manifest is capped at 1 MiB and validated on load. The inventory lists only manifests that pass read validation. The default capacity is 1,000 manifest filenames: unrelated files are ignored, but corrupt manifests still occupy space until an operator removes them. On Unix, new directories and files use owner-only permissions, and the store refuses a shared directory. On Windows, the caller must provision an application data location with a private inherited ACL; the store neither sets nor validates Windows ACLs. A manifest contains labels and hashes, so keep it private and exclude credentials, endpoint URLs, filesystem paths, and raw input content. Hashes can retain identifying information.
 
 ## Runtime input inventory for PR 1b
 

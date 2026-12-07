@@ -6,7 +6,6 @@ All notable changes to this project are tracked in this file.
 
 ### Release Engineering
 
-- Added Core harness snapshot contracts, deterministic hashing, and a private manifest store for future runtime attribution.
 - Standardized the desktop product name as AgentQi Companion while preserving OpenClaw.NET runtime, package, protocol, and storage identities.
 - Added a release-blocking desktop first-success contract covering Companion preset persistence, shared preset capabilities, sequential multi-tool selection, and an Ollama-compatible tool round trip.
 - Added a release documentation gate that rejects tags still described as future or unavailable work, and updated v0.3.0 availability guidance.
@@ -14,6 +13,10 @@ All notable changes to this project are tracked in this file.
 - Added the pinned public-plugin compatibility smoke as a prerequisite for release asset builds.
 - Pinned Supermemory's complete plugin/peer test set and kept a separate latest-peer canary so release verification is reproducible while upstream drift remains visible.
 - Clarified exact-head merge checks, v0.2.0 verification scope, main-only reliability features, and the OpenClaw.NET/AgentQi/AgentQiX product boundary.
+
+### Observability
+
+- Added Core harness snapshot contracts, deterministic hashing, and a local manifest store for future runtime attribution.
 
 ### MCP v2 Upgrade
 

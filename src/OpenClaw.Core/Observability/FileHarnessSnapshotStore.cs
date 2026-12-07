@@ -5,7 +5,10 @@ using OpenClaw.Core.Models;
 
 namespace OpenClaw.Core.Observability;
 
-/// <summary>Stores manifests in a dedicated application-owned directory with one writer instance.</summary>
+/// <summary>
+/// Stores manifests in a dedicated application-owned directory with one writer instance.
+/// On Windows the caller must configure a private ACL; this store does not set or validate ACLs.
+/// </summary>
 public sealed class FileHarnessSnapshotStore : IHarnessSnapshotStore, IDisposable
 {
     private const int MaximumManifestBytes = 1024 * 1024;
@@ -51,8 +54,13 @@ public sealed class FileHarnessSnapshotStore : IHarnessSnapshotStore, IDisposabl
             if (await ReadManifestAsync(path, snapshot.Id, ct).ConfigureAwait(false) is not null)
                 return HarnessSnapshotSaveResult.AlreadyPresent;
 
-            if (Directory.EnumerateFiles(_directory, "*.json").Take(_maximumSnapshots).Count() == _maximumSnapshots)
-                return HarnessSnapshotSaveResult.StoreFull;
+            var count = 0;
+            // Corrupt manifests still occupy storage until an operator removes them.
+            foreach (var _ in EnumerateManifestPaths(ct))
+            {
+                if (++count == _maximumSnapshots)
+                    return HarnessSnapshotSaveResult.StoreFull;
+            }
 
             return await WriteManifestAsync(path, snapshot.Id, bytes, ct).ConfigureAwait(false);
         }
@@ -73,27 +81,42 @@ public sealed class FileHarnessSnapshotStore : IHarnessSnapshotStore, IDisposabl
             : null;
     }
 
-    public ValueTask<IReadOnlyList<string>> ListIdsAsync(CancellationToken ct)
+    public async ValueTask<IReadOnlyList<string>> ListIdsAsync(CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         if (!HasPrivateDirectory())
-            return ValueTask.FromResult<IReadOnlyList<string>>([]);
+            return [];
 
         var ids = new List<string>();
+        foreach (var (path, id) in EnumerateManifestPaths(ct))
+        {
+            try
+            {
+                if (await ReadManifestAsync(path, id, ct).ConfigureAwait(false) is not null)
+                    ids.Add(id);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or UnauthorizedAccessException)
+            {
+                // A direct lookup still reports the bad file; inventory returns loadable manifests only.
+            }
+        }
+
+        ids.Sort(StringComparer.Ordinal);
+        return ids;
+    }
+
+    private IEnumerable<(string Path, string Id)> EnumerateManifestPaths(CancellationToken ct)
+    {
         foreach (var path in Directory.EnumerateFiles(_directory, "*.json"))
         {
             ct.ThrowIfCancellationRequested();
             var id = Path.GetFileNameWithoutExtension(path);
             if (HarnessSnapshotBuilder.IsWellFormedId(id) &&
-                (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
-                IsPrivateOnUnix(path))
+                string.Equals(Path.GetExtension(path), ".json", StringComparison.Ordinal))
             {
-                ids.Add(id);
+                yield return (path, id);
             }
         }
-
-        ids.Sort(StringComparer.Ordinal);
-        return ValueTask.FromResult<IReadOnlyList<string>>(ids);
     }
 
     private async Task<HarnessSnapshotSaveResult> WriteManifestAsync(string path, string id, byte[] bytes, CancellationToken ct)

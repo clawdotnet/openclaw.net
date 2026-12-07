@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
@@ -55,6 +56,19 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
         Assert.Equal([winner.Id], await store.ListIdsAsync(Ct));
         Assert.Equal(HarnessSnapshotSaveResult.AlreadyPresent, await store.SaveAsync(winner, Ct));
         Assert.Equal([FilePath(winner)], Directory.GetFiles(StorePath));
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenStoreContainsUnrelatedJson_ShouldLeaveLastManifestSlotAvailable()
+    {
+        using (var setup = new FileHarnessSnapshotStore(StorePath))
+            await setup.SaveAsync(Snapshot(), Ct);
+        await File.WriteAllTextAsync(Path.Join(StorePath, "notes.json"), "{}", Ct);
+
+        using var store = new FileHarnessSnapshotStore(StorePath, maximumSnapshots: 2);
+        Assert.Equal(HarnessSnapshotSaveResult.Saved, await store.SaveAsync(Snapshot("second"), Ct));
+        Assert.Equal(HarnessSnapshotSaveResult.StoreFull, await store.SaveAsync(Snapshot("third"), Ct));
+        Assert.Equal(2, (await store.ListIdsAsync(Ct)).Count);
     }
 
     [Fact]
@@ -140,6 +154,24 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task GetAsync_WhenOnlyDescriptiveMetadataChanges_ShouldKeepSnapshotIdentity()
+    {
+        using var store = new FileHarnessSnapshotStore(StorePath);
+        var snapshot = Snapshot();
+        await store.SaveAsync(snapshot, Ct);
+        var manifest = JsonNode.Parse(await File.ReadAllTextAsync(FilePath(snapshot), Ct))!.AsObject();
+        var descriptiveTime = DateTimeOffset.UnixEpoch.AddDays(1);
+        manifest["createdAtUtc"] = descriptiveTime;
+        manifest["inputs"]![0]!["contentLength"] = 42;
+        await File.WriteAllTextAsync(FilePath(snapshot), manifest.ToJsonString(), Ct);
+
+        var loaded = Assert.IsType<HarnessSnapshot>(await store.GetAsync(snapshot.Id, Ct));
+        Assert.Equal(snapshot.Id, loaded.Id);
+        Assert.Equal(descriptiveTime, loaded.CreatedAtUtc);
+        Assert.Equal(42, Assert.Single(loaded.Inputs).ContentLength);
+    }
+
+    [Fact]
     public async Task ListIdsAsync_WhenUnrelatedFilesExist_ShouldReturnSortedIdsOnly()
     {
         using var store = new FileHarnessSnapshotStore(StorePath);
@@ -153,6 +185,21 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
         Assert.Equal(new[] { first.Id, second.Id }.Order(StringComparer.Ordinal), await store.ListIdsAsync(Ct));
     }
 
+    [Fact]
+    public async Task ListIdsAsync_WhenNamedManifestIsCorrupt_ShouldOmitItWithoutFreeingItsSlot()
+    {
+        using var store = new FileHarnessSnapshotStore(StorePath, maximumSnapshots: 2);
+        var valid = Snapshot();
+        var corrupt = Snapshot("will not load");
+        await store.SaveAsync(valid, Ct);
+        await store.SaveAsync(corrupt, Ct);
+        await File.WriteAllTextAsync(FilePath(corrupt), "{", Ct);
+
+        Assert.Equal([valid.Id], await store.ListIdsAsync(Ct));
+        await Assert.ThrowsAsync<InvalidDataException>(async () => await store.GetAsync(corrupt.Id, Ct));
+        Assert.Equal(HarnessSnapshotSaveResult.StoreFull, await store.SaveAsync(Snapshot("another"), Ct));
+    }
+
     [Theory]
     [InlineData(0)]
     [InlineData(100_001)]
@@ -163,7 +210,10 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
     public async Task SaveAsync_WhenOnUnix_ShouldCreateUserOnlyDirectoryAndFile()
     {
         if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix permission modes are not available on Windows.");
             return;
+        }
 
         using var store = new FileHarnessSnapshotStore(StorePath);
         var snapshot = Snapshot();
@@ -177,7 +227,10 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
     public async Task SaveAsync_WhenExistingDirectoryAllowsGroupAccess_ShouldRejectDirectory()
     {
         if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Unix permission modes are not available on Windows.");
             return;
+        }
 
         Directory.CreateDirectory(StorePath);
         File.SetUnixFileMode(StorePath, UnixFileMode.UserRead | UnixFileMode.UserWrite |
@@ -193,7 +246,10 @@ public sealed class FileHarnessSnapshotStoreTests : IDisposable
     public async Task GetAsync_WhenSnapshotFileIsLinked_ShouldRejectLink()
     {
         if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Creating symbolic links may require additional privileges on Windows.");
             return;
+        }
 
         using var store = new FileHarnessSnapshotStore(StorePath);
         var snapshot = Snapshot();

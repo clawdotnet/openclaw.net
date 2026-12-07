@@ -97,6 +97,10 @@ public sealed class HarnessSnapshotBuilder
         return HashManifest(runtime, OrderInputs(inputs), missingInputs.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>
+    /// Validates the manifest shape and checks the versioned identity digest. Creation time and source
+    /// lengths are not part of the digest and must not be treated as verified audit or retention metadata.
+    /// </summary>
     public static bool VerifyId(HarnessSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
