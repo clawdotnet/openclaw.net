@@ -51,6 +51,8 @@ Use this map when turning the Markdown docs into a documentation website. It kee
 | Integrations | MCP Apps | [MCPAPP.md](MCPAPP.md) |
 | Integrations | AgentQi Mobile Companion | [agentqi/agentqi-mobile](https://github.com/agentqi/agentqi-mobile) |
 | Integrations | Microsoft Agent Framework | [integrations/microsoft-agent-framework.md](integrations/microsoft-agent-framework.md) |
+| Integrations | Floo (remote MCP server) | [integrations/floo.md](integrations/floo.md) |
+| Integrations | Floo (remote MCP server, zh-CN) | [zh-CN/integrations/floo.md](zh-CN/integrations/floo.md) |
 | Integrations | Workflow Backends | [workflow-backends.md](workflow-backends.md) |
 | Integrations | Enterprise Channels (Feishu/DingTalk/WeCom) | [ENTERPRISE_CHANNELS.md](ENTERPRISE_CHANNELS.md) |
 | Integrations | Microsoft Teams | [TEAMS_SETUP.md](TEAMS_SETUP.md) |
