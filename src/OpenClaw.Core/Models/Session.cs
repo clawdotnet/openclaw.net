@@ -1755,6 +1755,8 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(List<ToolDescriptor>))]
 [JsonSerializable(typeof(SkillArtifact))]
 [JsonSerializable(typeof(SkillStageGateEvent))]
+[JsonSerializable(typeof(HarnessSnapshot))]
+[JsonSerializable(typeof(HarnessSnapshotInput))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

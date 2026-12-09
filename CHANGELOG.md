@@ -14,6 +14,10 @@ All notable changes to this project are tracked in this file.
 - Pinned Supermemory's complete plugin/peer test set and kept a separate latest-peer canary so release verification is reproducible while upstream drift remains visible.
 - Clarified exact-head merge checks, v0.2.0 verification scope, main-only reliability features, and the OpenClaw.NET/AgentQi/AgentQiX product boundary.
 
+### Observability
+
+- Added Core harness snapshot contracts, deterministic hashing, and a local manifest store for future runtime attribution.
+
 ### MCP v2 Upgrade
 
 - Upgraded MCP integration surfaces to C# SDK `2.0.0` behavior across gateway, MCP App, and client-facing SDK helpers.
