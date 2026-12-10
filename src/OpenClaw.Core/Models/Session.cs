@@ -18,6 +18,7 @@ public sealed class Session
     private long _totalOutputTokens;
     private long _totalCacheReadTokens;
     private long _totalCacheWriteTokens;
+    private IReadOnlyList<HarnessTurnAttribution>? _harnessTurnAttributions;
 
     public string? AudienceContextKey { get; set; }
 
@@ -45,6 +46,27 @@ public sealed class Session
     public DateTimeOffset CreatedAt { get; init; } = DateTimeOffset.UtcNow;
     public DateTimeOffset LastActiveAt { get; set; } = DateTimeOffset.UtcNow;
     public List<ChatTurn> History { get; init; } = [];
+
+    public IReadOnlyList<HarnessTurnAttribution>? HarnessTurnAttributions
+    {
+        get => Volatile.Read(ref _harnessTurnAttributions);
+        init => _harnessTurnAttributions = value;
+    }
+
+    public void RecordHarnessTurnAttribution(HarnessTurnAttribution attribution)
+    {
+        const int maxRecords = 128;
+        while (true)
+        {
+            var prior = HarnessTurnAttributions;
+            var records = prior is null
+                ? new[] { attribution }
+                : prior.TakeLast(maxRecords - 1).Append(attribution).ToArray();
+            if (ReferenceEquals(Interlocked.CompareExchange(ref _harnessTurnAttributions, records, prior), prior))
+                return;
+        }
+    }
+
     public SessionState State { get; set; } = SessionState.Active;
     public SessionRunState RunState { get; set; } = SessionRunState.Idle;
     public BackgroundRunMetadata? BackgroundRun { get; set; }
@@ -207,6 +229,8 @@ public sealed class BackgroundRunMetadata
 
 public sealed record ChatTurn
 {
+    public string? HarnessSnapshotId { get; init; }
+    public string? HarnessTurnId { get; init; }
     public required string Role { get; init; }
     public required string Content { get; init; }
     public DateTimeOffset Timestamp { get; init; } = DateTimeOffset.UtcNow;
@@ -215,6 +239,9 @@ public sealed record ChatTurn
 
 public sealed record ToolInvocation
 {
+    public string? HarnessInvocationId { get; init; }
+    public string? HarnessTurnId { get; init; }
+    public string? HarnessSnapshotId { get; init; }
     public string? CallId { get; init; }
     public required string ToolName { get; init; }
     public required string Arguments { get; init; }
@@ -1757,6 +1784,7 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(SkillStageGateEvent))]
 [JsonSerializable(typeof(HarnessSnapshot))]
 [JsonSerializable(typeof(HarnessSnapshotInput))]
+[JsonSerializable(typeof(HarnessTurnAttribution))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

@@ -16,7 +16,8 @@ All notable changes to this project are tracked in this file.
 
 ### Observability
 
-- Added Core harness snapshot contracts, deterministic hashing, and a local manifest store for future runtime attribution.
+- Added Core harness snapshot contracts, deterministic hashing, and a local manifest store for runtime attribution.
+- Added opt-in Native and MAF harness attribution for history, tool audit, and usage records, with private manifest persistence and optional IDs in operator trajectory exports.
 
 ### MCP v2 Upgrade
 

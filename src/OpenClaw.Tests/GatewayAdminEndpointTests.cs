@@ -2683,6 +2683,52 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.Equal("The answer is 42", result.Trace.FinalAnswer);
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("&includeHarnessIdentity=true", true)]
+    [InlineData("&includeHarnessIdentity=true&anonymize=true", false)]
+    public async Task AdminTrajectoryExport_WhenIdentityIsRequested_ShouldIncludeOnlyAllowedPersistedIds(string query, bool expected)
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);
+        var ct = TestContext.Current.CancellationToken;
+        var session = await harness.Runtime.SessionManager.GetOrCreateByIdAsync("harness-export", "web", "operator", ct);
+        var messageId = "hs_" + new string('a', 32);
+        var toolId = "hs_" + new string('b', 32);
+        session.History.Add(new ChatTurn { Role = "user", Content = "Recorded prompt", HarnessSnapshotId = messageId, HarnessTurnId = "private-turn" });
+        session.History.Add(new ChatTurn
+        {
+            Role = "assistant",
+            Content = "[tool_use]",
+            HarnessSnapshotId = messageId,
+            ToolCalls =
+            [
+                new ToolInvocation { ToolName = "lookup", Arguments = "{}", Result = "found", Duration = TimeSpan.Zero,
+                    HarnessSnapshotId = toolId, HarnessTurnId = "other-turn", HarnessInvocationId = "private-invocation" }
+            ]
+        });
+        session.History.Add(new ChatTurn { Role = "assistant", Content = "Legacy answer" });
+        await harness.Runtime.SessionManager.PersistAsync(session, ct);
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/trajectory/export?sessionId=harness-export" + query);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+        var jsonl = await response.Content.ReadAsStringAsync(ct);
+        Assert.DoesNotContain("harnessTurnId", jsonl);
+        Assert.DoesNotContain("harnessInvocationId", jsonl);
+        var records = jsonl.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .Select(line => JsonSerializer.Deserialize(line, CoreJsonContext.Default.TrajectoryExportRecord)!).ToArray();
+        Assert.Equal(5, records.Length);
+        Assert.All(records, record => Assert.Equal(1, record.SchemaVersion));
+        Assert.Equal(expected ? messageId : null, records[0].HarnessSnapshotId);
+        Assert.Equal(expected ? messageId : null, records[1].HarnessSnapshotId);
+        Assert.Equal(expected ? toolId : null, records[2].HarnessSnapshotId);
+        Assert.Equal(expected ? toolId : null, records[3].HarnessSnapshotId);
+        Assert.Null(records[4].HarnessSnapshotId);
+        if (!expected)
+            Assert.DoesNotContain("harnessSnapshotId", jsonl);
+    }
+
     [Fact]
     public async Task AdminTrajectoryExport_ExportsJsonlAndAnonymizes()
     {

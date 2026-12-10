@@ -20,18 +20,18 @@ public sealed class TrajectoryReplayTests
         public string Redact(string? value) => (value ?? "").Replace("private-person", "[PERSON]");
     }
     private static TrajectoryExportRecord Record(string type, int index, string? content = null, string? arguments = null,
-        string? result = null, string? status = null, string session = "private-session", int schema = 1)
+        string? result = null, string? status = null, string session = "private-session", int schema = 1, string? snapshotId = null)
         => new() { SchemaVersion = schema, Type = type, TurnIndex = index, SessionId = session,
             ChannelId = "private-channel", SenderId = "private-sender", Content = content,
             Role = type == "prompt" ? "user" : "assistant", ToolName = type.StartsWith("tool_") ? "lookup" : null,
-            CallId = type.StartsWith("tool_") ? "private-call" : null, Arguments = arguments, Result = result, ResultStatus = status };
-    private static List<TrajectoryExportRecord> Records() =>
+            CallId = type.StartsWith("tool_") ? "private-call" : null, Arguments = arguments, Result = result, ResultStatus = status, HarnessSnapshotId = snapshotId };
+    private static List<TrajectoryExportRecord> Records(string? snapshotId = null) =>
     [
-        Record("prompt", 0, "Find private-person"),
-        Record("response", 1, "Checking"),
-        Record("tool_call", 1, arguments: """{"query":"private-person","password":"hidden-password","nested":[{"api_key":"hidden-key"}]}"""),
-        Record("tool_result", 1, result: """{"answer":"private-person","token":"hidden-token"}""", status: "completed"),
-        Record("response", 2, "Found private-person")
+        Record("prompt", 0, "Find private-person", snapshotId: snapshotId),
+        Record("response", 1, "Checking", snapshotId: snapshotId),
+        Record("tool_call", 1, arguments: """{"query":"private-person","password":"hidden-password","nested":[{"api_key":"hidden-key"}]}""", snapshotId: snapshotId),
+        Record("tool_result", 1, result: """{"answer":"private-person","token":"hidden-token"}""", status: "completed", snapshotId: snapshotId),
+        Record("response", 2, "Found private-person", snapshotId: snapshotId)
     ];
     private static async Task<TrajectoryReplayFixture> Import(IEnumerable<TrajectoryExportRecord> records, int turn = 0)
     {
@@ -45,6 +45,15 @@ public sealed class TrajectoryReplayTests
         new() { Type = ScenarioOracleTypes.ToolCalled, Tool = "lookup" },
         new() { Type = ScenarioOracleTypes.FinalAnswerContains, Value = JsonSerializer.SerializeToElement("Found [PERSON]") }
     ];
+
+    [Fact]
+    public async Task Import_WhenVersionOneIncludesHarnessIdentity_ShouldProduceTheSameFixture()
+    {
+        var baseline = await Import(Records());
+        var attributed = await Import(Records("hs_" + new string('a', 32)));
+        Assert.Equal(JsonSerializer.Serialize(baseline, ScenarioJsonContext.Default.TrajectoryReplayFixture),
+            JsonSerializer.Serialize(attributed, ScenarioJsonContext.Default.TrajectoryReplayFixture));
+    }
 
     [Theory]
     [InlineData("Find private-person\n")]
@@ -85,6 +94,11 @@ public sealed class TrajectoryReplayTests
                     ResultStatus = status, FailureCode = "provider_unavailable", FailureMessage = "private-person unavailable" }] });
             session.History.Add(new ChatTurn { Role = "assistant", Content = "Found private-person" });
             Assert.Equal(1, await OpenClaw.Core.Testing.RegressionCapture.CaptureAsync(session, directory, Redaction, ct: Ct));
+            session.History[0] = session.History[0] with
+            {
+                HarnessSnapshotId = "hs_" + new string('a', 32),
+                HarnessTurnId = "private-turn-id"
+            };
             Assert.Equal(0, await OpenClaw.Core.Testing.RegressionCapture.CaptureAsync(session, directory, Redaction, ct: Ct));
             var captured = await File.ReadAllTextAsync(Assert.Single(Directory.GetFiles(directory, "*.jsonl")), Ct);
             Assert.DoesNotContain("private-", captured);

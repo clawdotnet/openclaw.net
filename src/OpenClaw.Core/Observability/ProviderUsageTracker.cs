@@ -54,13 +54,12 @@ public sealed class ProviderUsageTracker
         long cacheReadTokens,
         long cacheWriteTokens,
         InputTokenComponentEstimate estimatedInputTokensByComponent)
-    {
-        _recentTurns.Enqueue(new TurnTokenUsageRecord
+        => RecordTurn(new TurnTokenUsageRecord
         {
-            SessionId = string.IsNullOrWhiteSpace(sessionId) ? "unknown" : sessionId,
-            ChannelId = string.IsNullOrWhiteSpace(channelId) ? "unknown" : channelId,
-            ProviderId = string.IsNullOrWhiteSpace(providerId) ? "unknown" : providerId,
-            ModelId = string.IsNullOrWhiteSpace(modelId) ? "default" : modelId,
+            SessionId = sessionId,
+            ChannelId = channelId,
+            ProviderId = providerId,
+            ModelId = modelId,
             InputTokens = inputTokens,
             OutputTokens = outputTokens,
             CacheReadTokens = cacheReadTokens,
@@ -68,6 +67,21 @@ public sealed class ProviderUsageTracker
             EstimatedInputTokensByComponent = estimatedInputTokensByComponent
         });
 
+    public void RecordTurn(TurnTokenUsageRecord record)
+    {
+        if (string.IsNullOrWhiteSpace(record.SessionId) || string.IsNullOrWhiteSpace(record.ChannelId) ||
+            string.IsNullOrWhiteSpace(record.ProviderId) || string.IsNullOrWhiteSpace(record.ModelId))
+        {
+            record = record with
+            {
+                SessionId = string.IsNullOrWhiteSpace(record.SessionId) ? "unknown" : record.SessionId,
+                ChannelId = string.IsNullOrWhiteSpace(record.ChannelId) ? "unknown" : record.ChannelId,
+                ProviderId = string.IsNullOrWhiteSpace(record.ProviderId) ? "unknown" : record.ProviderId,
+                ModelId = string.IsNullOrWhiteSpace(record.ModelId) ? "default" : record.ModelId
+            };
+        }
+
+        _recentTurns.Enqueue(record);
         while (_recentTurns.Count > MaxRecentTurns && _recentTurns.TryDequeue(out _))
         {
         }

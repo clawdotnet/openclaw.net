@@ -61,14 +61,23 @@ public sealed class ToolGovernanceTests
             Reason = "blocked by test policy",
             PolicyId = "policy-1"
         });
-        var executor = CreateExecutor([tool], service);
+        using var audit = new ToolAuditLog(null);
+        var executor = CreateExecutor([tool], service, audit);
 
-        var result = await ExecuteAsync(executor, "memory_search");
+        var result = await ExecuteAsync(executor, "memory_search", turnContext: new TurnContext
+        {
+            SessionId = "sess1", ChannelId = "websocket", HarnessSnapshotId = "snapshot", HarnessTurnId = "turn"
+        });
 
         Assert.Equal(ToolResultStatuses.Blocked, result.ResultStatus);
         Assert.Equal(ToolFailureCodes.GovernanceDenied, result.FailureCode);
         Assert.Equal(0, tool.ExecutionCount);
         Assert.False(result.Invocation.GovernanceAllowed);
+        var entry = Assert.Single(audit.SnapshotRecent());
+        Assert.Equal("snapshot", entry.HarnessSnapshotId);
+        Assert.Equal("turn", entry.HarnessTurnId);
+        Assert.False(string.IsNullOrEmpty(result.Invocation.HarnessInvocationId));
+        Assert.Equal(result.Invocation.HarnessInvocationId, entry.HarnessInvocationId);
         Assert.Contains("blocked by test policy", result.ResultText, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -251,7 +260,8 @@ public sealed class ToolGovernanceTests
 
     private static OpenClawToolExecutor CreateExecutor(
         IReadOnlyList<ITool> tools,
-        IToolGovernanceService governance)
+        IToolGovernanceService governance,
+        ToolAuditLog? audit = null)
         => new(
             tools,
             toolTimeoutSeconds: 5,
@@ -260,12 +270,14 @@ public sealed class ToolGovernanceTests
             hooks: [],
             metrics: new RuntimeMetrics(),
             logger: NullLogger.Instance,
-            toolGovernance: governance);
+            toolGovernance: governance,
+            auditLog: audit);
 
     private static Task<ToolExecutionResult> ExecuteAsync(
         OpenClawToolExecutor executor,
         string toolName,
-        ToolApprovalCallback? approvalCallback = null)
+        ToolApprovalCallback? approvalCallback = null,
+        TurnContext? turnContext = null)
         => executor.ExecuteAsync(
             toolName,
             """{"query":"hello","command":"echo hello"}""",
@@ -276,7 +288,7 @@ public sealed class ToolGovernanceTests
                 ChannelId = "websocket",
                 SenderId = "user1"
             },
-            new TurnContext
+            turnContext ?? new TurnContext
             {
                 SessionId = "sess1",
                 ChannelId = "websocket"

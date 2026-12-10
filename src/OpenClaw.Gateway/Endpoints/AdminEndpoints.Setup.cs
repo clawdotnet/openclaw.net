@@ -295,7 +295,8 @@ internal static partial class AdminEndpoints
                 anonymize,
                 includeEvidence,
                 includeGovernance,
-                ctx.RequestAborted);
+                ctx.RequestAborted,
+                includeHarnessIdentity: GetQueryBool(ctx.Request, "includeHarnessIdentity") ?? false);
             var scope = string.IsNullOrWhiteSpace(sessionId) ? "range" : "session";
             var fileName = $"openclaw-trajectory-{scope}-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.jsonl";
             return Results.File(bytes, "application/x-ndjson", fileName);

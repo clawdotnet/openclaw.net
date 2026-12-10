@@ -208,6 +208,14 @@ public sealed class OpenClawToolExecutor
         }
     }
 
+    internal ITool[] SnapshotTools()
+    {
+        lock (_toolsMutationLock)
+        {
+            return _toolsByName.Values.ToArray();
+        }
+    }
+
     public async Task<ToolExecutionResult> ExecuteAsync(
         FunctionCallContent call,
         Session session,
@@ -239,6 +247,7 @@ public sealed class OpenClawToolExecutor
         int toolCallCount = 1, ITool? boundCapabilityTool = null,
         McpCallerCredentialContext? callerCredentialContext = null)
     {
+        var invocationId = turnCtx.HarnessTurnId is null ? null : Guid.NewGuid().ToString("N");
         using var activity = Telemetry.ActivitySource.StartActivity("Agent.ExecuteTool");
         activity?.SetTag("tool.name", toolName);
         var persistedArgsJson = _redaction.Redact(argsJson);
@@ -247,7 +256,8 @@ public sealed class OpenClawToolExecutor
             return CreateImmediateResult(toolName, persistedArgsJson,
                 "Error: update_goal must be called alone after all other tools have completed.",
                 callId: callId, resultStatus: ToolResultStatuses.Blocked,
-                failureCode: ToolFailureCodes.ToolFailed);
+                failureCode: ToolFailureCodes.ToolFailed,
+                turnContext: turnCtx, invocationId: invocationId);
 
         ITool? tool;
         lock (_toolsMutationLock)
@@ -267,7 +277,8 @@ public sealed class OpenClawToolExecutor
                 resultStatus: ToolResultStatuses.Failed,
                 failureCode: ToolFailureCodes.ToolFailed,
                 failureMessage: "Unknown tool.",
-                nextStep: "Use one of the tools declared for this session.");
+                nextStep: "Use one of the tools declared for this session.",
+                turnContext: turnCtx, invocationId: invocationId);
         }
 
         if (session.RouteToolsDisabled)
@@ -282,7 +293,8 @@ public sealed class OpenClawToolExecutor
                 resultStatus: ToolResultStatuses.Blocked,
                 failureCode: ToolFailureCodes.PresetBlocked,
                 failureMessage: disabledMessage,
-                nextStep: "Continue without tools for this routed turn.");
+                nextStep: "Continue without tools for this routed turn.",
+                turnContext: turnCtx, invocationId: invocationId);
         }
 
         var preset = _toolPresetResolver?.Resolve(session, _toolsByName.Keys);
@@ -302,7 +314,8 @@ public sealed class OpenClawToolExecutor
                 resultStatus: ToolResultStatuses.Blocked,
                 failureCode: ToolFailureCodes.PresetBlocked,
                 failureMessage: deniedByPreset,
-                nextStep: "Use a broader preset on this surface, or change the session preset if that access is intentional.");
+                nextStep: "Use a broader preset on this surface, or change the session preset if that access is intentional.",
+                turnContext: turnCtx, invocationId: invocationId);
         }
 
         var approvalDescriptor = ResolveToolActionDescriptor(tool, persistedArgsJson);
@@ -354,6 +367,7 @@ public sealed class OpenClawToolExecutor
                     tool,
                     session,
                     turnCtx,
+                    invocationId,
                     persistedArgsJson,
                     invalidReplacementMessage,
                     governanceDecision);
@@ -366,7 +380,8 @@ public sealed class OpenClawToolExecutor
                     failureCode: ToolFailureCodes.GovernanceDenied,
                     failureMessage: invalidReplacementMessage,
                     nextStep: "Review the governance sidecar redaction response.",
-                    governanceDecision: governanceDecision);
+                    governanceDecision: governanceDecision,
+                    turnContext: turnCtx, invocationId: invocationId);
             }
 
             argsJson = governanceDecision.ReplacementArgumentsJson;
@@ -397,6 +412,7 @@ public sealed class OpenClawToolExecutor
                 tool,
                 session,
                 turnCtx,
+                invocationId,
                 persistedArgsJson,
                 deniedByGovernance,
                 governanceDecision);
@@ -411,7 +427,8 @@ public sealed class OpenClawToolExecutor
                 nextStep: governanceFailureCode == ToolFailureCodes.GovernanceUnavailable
                     ? "Check governance sidecar availability or adjust fail-open/fail-closed policy before retrying."
                     : "Adjust the request or governance policy before retrying.",
-                governanceDecision: governanceDecision);
+                governanceDecision: governanceDecision,
+                turnContext: turnCtx, invocationId: invocationId);
         }
 
         var hookCtx = new ToolHookContext
@@ -444,7 +461,8 @@ public sealed class OpenClawToolExecutor
                         resultStatus: ToolResultStatuses.Blocked,
                         failureCode: ToolFailureCodes.ToolFailed,
                         failureMessage: deniedByHook,
-                        governanceDecision: governanceDecision);
+                        governanceDecision: governanceDecision,
+                        turnContext: turnCtx, invocationId: invocationId);
                 }
             }
             catch (Exception ex)
@@ -492,7 +510,8 @@ public sealed class OpenClawToolExecutor
                 failureCode: ToolFailureCodes.ApprovalRequired,
                 failureMessage: blocked,
                 nextStep: "Review the linked Plan-Execute-Verify run before retrying.",
-                governanceDecision: governanceDecision);
+                governanceDecision: governanceDecision,
+                turnContext: turnCtx, invocationId: invocationId);
         }
         requiresApproval = requiresApproval || pevDecision.RequiresApproval;
 
@@ -514,7 +533,8 @@ public sealed class OpenClawToolExecutor
                         failureCode: ToolFailureCodes.ApprovalRequired,
                         failureMessage: "Tool execution was denied by the reviewer.",
                         nextStep: "Approve the tool request to allow this action.",
-                        governanceDecision: governanceDecision);
+                        governanceDecision: governanceDecision,
+                        turnContext: turnCtx, invocationId: invocationId);
                     return deniedResult;
                 }
             }
@@ -537,7 +557,8 @@ public sealed class OpenClawToolExecutor
                     failureCode: ToolFailureCodes.ApprovalRequired,
                     failureMessage: approvalMessage,
                     nextStep: "Use an approval-capable surface such as /chat, or disable approval requirements for trusted local sessions.",
-                    governanceDecision: governanceDecision);
+                    governanceDecision: governanceDecision,
+                    turnContext: turnCtx, invocationId: invocationId);
                 await _planExecuteVerify.RecordApprovalDecisionAsync(pevDecision.Run, approved: false, ct);
                 return deniedResult;
             }
@@ -558,7 +579,8 @@ public sealed class OpenClawToolExecutor
                     failureCode: ToolFailureCodes.ApprovalRequired,
                     failureMessage: message,
                     nextStep: "Preview the command again and request approval for the updated fingerprint.",
-                    governanceDecision: governanceDecision);
+                    governanceDecision: governanceDecision,
+                    turnContext: turnCtx, invocationId: invocationId);
             }
         }
 
@@ -579,16 +601,19 @@ public sealed class OpenClawToolExecutor
             if (unresolved is not null)
                 return CreateImmediateResult(toolName, persistedArgsJson,
                     $"Action {unresolved.Id} requires reconciliation before another tool can run.", callId: callId,
-                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required");
+                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required",
+                    turnContext: turnCtx, invocationId: invocationId);
             if (string.IsNullOrWhiteSpace(callId))
                 return CreateImmediateResult(toolName, persistedArgsJson, "Durable actions require a stable call ID.",
-                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_identity_required");
+                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_identity_required",
+                    turnContext: turnCtx, invocationId: invocationId);
             var existed = actionLease.Records.Any(r => r.CallId == callId);
             try { action = actionLease.Begin(callId, toolName, argsJson); }
             catch (InvalidOperationException)
             {
                 return CreateImmediateResult(toolName, persistedArgsJson, "Action identity was reused with different arguments. Refresh the action before continuing.",
-                    callId: callId, resultStatus: ToolResultStatuses.Blocked, failureCode: "action_identity_conflict");
+                    callId: callId, resultStatus: ToolResultStatuses.Blocked, failureCode: "action_identity_conflict",
+                    turnContext: turnCtx, invocationId: invocationId);
             }
             if (existed && action.State == "started" && tool is IReconcilableTool reconciliable)
             {
@@ -607,15 +632,18 @@ public sealed class OpenClawToolExecutor
                     _logger?.LogWarning(ex, "Action reconciliation could not establish an outcome for {ActionId}", action.Id);
                     return CreateImmediateResult(toolName, persistedArgsJson,
                         $"Action {action.Id} still requires provider reconciliation.", callId: callId,
-                        resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required");
+                        resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required",
+                        turnContext: turnCtx, invocationId: invocationId);
                 }
             }
             if (existed && action.State == "started")
                 return CreateImmediateResult(toolName, persistedArgsJson,
                     $"Action {action.Id} has an unknown outcome. Verify provider state before retrying.", callId: callId,
-                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required");
+                    resultStatus: ToolResultStatuses.Blocked, failureCode: "action_reconciliation_required",
+                    turnContext: turnCtx, invocationId: invocationId);
             if (action.State == "completed")
-                return CreateImmediateResult(toolName, persistedArgsJson, action.Result!, callId: callId);
+                return CreateImmediateResult(toolName, persistedArgsJson, action.Result!, callId: callId,
+                    turnContext: turnCtx, invocationId: invocationId);
             if (action.State == "not_executed") actionLease.MarkStarted(action);
         }
 
@@ -661,6 +689,7 @@ public sealed class OpenClawToolExecutor
                 string.Equals(tool.Name, "meta_invoke", StringComparison.Ordinal) &&
                 TryGetMetaInvokeArguments(executionArgsJson, out var requestedSkill, out var requestedInput))
             {
+                using var parentAttribution = HarnessIdentityCapture.LinkChildWork(session, turnCtx.HarnessTurnId);
                 result = _contextualMetaInvokeExecutor is not null
                     ? await _contextualMetaInvokeExecutor(session, requestedSkill!, requestedInput, ct, callerCredentialContext)
                     : await _metaInvokeExecutor!(session, requestedSkill!, requestedInput, ct);
@@ -810,6 +839,9 @@ public sealed class OpenClawToolExecutor
             ChannelId = session.ChannelId,
             SenderId = session.SenderId,
             CorrelationId = turnCtx.CorrelationId,
+            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+            HarnessTurnId = turnCtx.HarnessTurnId,
+            HarnessInvocationId = invocationId,
             DurationMs = sw.Elapsed.TotalMilliseconds,
             Failed = toolFailed,
             TimedOut = toolTimedOut,
@@ -848,6 +880,9 @@ public sealed class OpenClawToolExecutor
         var invocation = new ToolInvocation
         {
             CallId = callId,
+            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+            HarnessTurnId = turnCtx.HarnessTurnId,
+            HarnessInvocationId = invocationId,
             ToolName = toolName,
             Arguments = persistedArgsJson,
             Result = result,
@@ -887,11 +922,16 @@ public sealed class OpenClawToolExecutor
         string? failureCode = null,
         string? failureMessage = null,
         string? nextStep = null,
-        GovernanceDecision? governanceDecision = null)
+        GovernanceDecision? governanceDecision = null,
+        TurnContext? turnContext = null,
+        string? invocationId = null)
     {
         var invocation = new ToolInvocation
         {
             CallId = callId,
+            HarnessSnapshotId = turnContext?.HarnessSnapshotId,
+            HarnessTurnId = turnContext?.HarnessTurnId,
+            HarnessInvocationId = invocationId,
             ToolName = toolName,
             Arguments = argsJson,
             Result = result,
@@ -1040,6 +1080,7 @@ public sealed class OpenClawToolExecutor
         ITool tool,
         Session session,
         TurnContext turnCtx,
+        string? invocationId,
         string argumentsJson,
         string result,
         GovernanceDecision decision)
@@ -1052,6 +1093,9 @@ public sealed class OpenClawToolExecutor
             ChannelId = session.ChannelId,
             SenderId = session.SenderId,
             CorrelationId = turnCtx.CorrelationId,
+            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+            HarnessTurnId = turnCtx.HarnessTurnId,
+            HarnessInvocationId = invocationId,
             DurationMs = 0,
             Failed = true,
             TimedOut = false,
