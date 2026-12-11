@@ -63,7 +63,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
     {
         if (!history.Any(static turn => turn.HarnessTurnId is not null || turn.HarnessSnapshotId is not null ||
             turn.ToolCalls?.Any(static call => call.HarnessInvocationId is not null ||
-                call.HarnessTurnId is not null || call.HarnessSnapshotId is not null) == true))
+                call.HarnessTurnId is not null || call.HarnessSnapshotId is not null || call.HarnessAuditOrdinal is not null) == true))
         {
             return JsonSerializer.Serialize(history, CoreJsonContext.Default.ListChatTurn);
         }
@@ -75,6 +75,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
             ToolCalls = turn.ToolCalls?.Select(static call => call with
             {
                 HarnessInvocationId = null,
+                HarnessAuditOrdinal = null,
                 HarnessTurnId = null,
                 HarnessSnapshotId = null
             }).ToList()
@@ -117,6 +118,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                     ? HarnessTurnAttributionStatuses.Stable
                     : HarnessTurnAttributionStatuses.Mixed;
 
+            var elapsed = captureEvidence ? Stopwatch.GetElapsedTime(_startedAt) : TimeSpan.Zero;
             session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
             {
                 TurnId = Id,
@@ -126,7 +128,11 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                 ResumeCheckpointId = ResumeCheckpointId,
                 Status = status,
                 Evidence = captureEvidence
-                    ? _context?.GetHarnessEvidence(Stopwatch.GetElapsedTime(_startedAt), ct.IsCancellationRequested)
+                    ? _context?.GetHarnessEvidence(elapsed, ct.IsCancellationRequested) ?? new HarnessEvidenceCounts
+                    {
+                        ElapsedMs = elapsed.TotalMilliseconds,
+                        CancellationObserved = ct.IsCancellationRequested
+                    }
                     : null,
                 CompletedAtUtc = DateTimeOffset.UtcNow
             });

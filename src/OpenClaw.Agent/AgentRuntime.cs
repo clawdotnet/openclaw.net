@@ -982,8 +982,7 @@ public sealed class AgentRuntime : IAgentRuntime
     {
         var startedAt = Stopwatch.GetTimestamp();
         var result = await CallLlmWithResilienceAsync(session, messages, options, turnCtx, ct);
-        if (turnCtx.HarnessEvidenceEnabled)
-            turnCtx.RecordLlmCall(Stopwatch.GetElapsedTime(startedAt), 0, 0);
+        turnCtx.RecordLlmCall(Stopwatch.GetElapsedTime(startedAt), 0, 0);
         RecordAuxiliaryHarnessUsage(session, messages, turnCtx, result);
         return result;
     }

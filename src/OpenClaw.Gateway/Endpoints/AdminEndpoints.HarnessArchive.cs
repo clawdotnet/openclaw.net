@@ -137,6 +137,10 @@ internal static partial class AdminEndpoints
         {
             return ArchiveFailure(StatusCodes.Status413PayloadTooLarge, ex.Message);
         }
+        catch (HarnessEvidenceSourceUnavailableException)
+        {
+            return ArchiveFailure(StatusCodes.Status404NotFound, "Source turn is unavailable or expired.");
+        }
         catch (JsonException)
         {
             return ArchiveFailure(StatusCodes.Status400BadRequest, "Invalid JSON for the harness archive request.");

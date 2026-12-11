@@ -8,6 +8,8 @@ using OpenClaw.Core.Security;
 
 namespace OpenClaw.Gateway;
 
+internal sealed class HarnessEvidenceSourceUnavailableException : Exception;
+
 internal sealed class HarnessEvidenceArchiveService(
     HarnessEvidenceArchiveStore store,
     IHarnessSnapshotStore snapshots,
@@ -38,6 +40,10 @@ internal sealed class HarnessEvidenceArchiveService(
         var history = session.History.Select((turn, index) => new HarnessEvidenceHistory(index, turn))
             .Where(item => item.Turn.HarnessTurnId is { } id && ids.Contains(id))
             .ToArray();
+        var root = turns.FirstOrDefault(turn => turn.TurnId == rootId);
+        if (root is null && history.Length == 0)
+            throw new HarnessEvidenceSourceUnavailableException();
+
         var historyCharacters = history.Sum(static item => (long)item.Turn.Content.Length +
             (item.Turn.ToolCalls?.Sum(static call => (long)call.Arguments.Length + (call.Result?.Length ?? 0)) ?? 0));
         if (historyCharacters > HarnessEvidenceArchiveStore.MaxTraceBytes)
@@ -75,7 +81,6 @@ internal sealed class HarnessEvidenceArchiveService(
             ToolAudits = audits
         };
         var gaps = await FindGapsAsync(rootId, trace, ct);
-        var root = trace.Turns.FirstOrDefault(turn => turn.TurnId == rootId);
         var outcome = new HarnessEvidenceOutcome
         {
             Kind = root?.Evidence?.CancellationObserved == true ? HarnessEvidenceOutcomeKinds.Cancellation : HarnessEvidenceOutcomeKinds.Unknown,
@@ -146,7 +151,10 @@ internal sealed class HarnessEvidenceArchiveService(
             var invocationIds = calls.Where(call => call.HarnessTurnId == id && call.HarnessInvocationId is not null)
                 .Select(call => call.HarnessInvocationId!).ToHashSet(StringComparer.Ordinal);
             var auditIds = ownedAudits.Select(audit => audit.InvocationId).ToHashSet(StringComparer.Ordinal);
-            if (invocationIds.Count != calls.Length || !invocationIds.SetEquals(auditIds))
+            var auditKeys = ownedAudits.Select(audit => (audit.InvocationId, audit.AuditOrdinal)).ToHashSet();
+            if (invocationIds.Count != calls.Length || !auditIds.IsSubsetOf(invocationIds) ||
+                calls.Any(call => call.HarnessAuditOrdinal is { } ordinal &&
+                    (call.HarnessInvocationId is not { } invocationId || !auditKeys.Contains((invocationId, ordinal)))))
                 gaps.Add("tool_payload_or_audit_unavailable:" + id);
             if (ownedHistory.Any(item => item.Turn.HarnessSnapshotId != turn.HarnessSnapshotId ||
                     (item.Turn.ToolCalls?.Any(call => call.HarnessSnapshotId != turn.HarnessSnapshotId) ?? false)) ||
@@ -193,11 +201,17 @@ internal sealed class HarnessEvidenceArchiveService(
                 bufferSize: 4096, useAsync: true);
             var length = stream.Length;
             var start = Math.Max(0, length - MaxAuditTailBytes);
-            stream.Position = start;
+            var skipPartialLine = false;
+            if (start > 0)
+            {
+                stream.Position = start - 1;
+                skipPartialLine = stream.ReadByte() != '\n';
+                stream.Position = start;
+            }
             var bytes = new byte[(int)(length - start)];
             await stream.ReadExactlyAsync(bytes, ct);
             using var reader = new StringReader(Encoding.UTF8.GetString(bytes));
-            if (start != 0)
+            if (skipPartialLine)
                 reader.ReadLine();
 
             while (reader.ReadLine() is { } line)

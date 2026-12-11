@@ -885,6 +885,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             ToolName = toolName,
             Arguments = persistedArgsJson,
             Result = result,

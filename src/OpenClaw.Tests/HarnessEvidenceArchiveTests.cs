@@ -94,6 +94,59 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.Equal(HarnessEvidenceOutcomeKinds.Cancellation, Assert.Single(run.Outcomes).Kind);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureAsync_WhenInvocationDidNotReachExecution_ShouldOnlyRequireAuditsForExecutedCalls(bool withAudit)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = BuildSession(snapshot.Id);
+        session.History[1].ToolCalls!.Add(new ToolInvocation
+        {
+            ToolName = "not_dispatched", Arguments = "{}", Duration = TimeSpan.Zero, ResultStatus = ToolResultStatuses.Blocked,
+            HarnessTurnId = TurnId, HarnessSnapshotId = snapshot.Id, HarnessInvocationId = new string('c', 32)
+        });
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 1));
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2));
+        if (withAudit)
+            audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, usage, audits)
+            .CaptureAsync(session, TurnId, Ct));
+
+        Assert.Equal(withAudit, manifest.EvidenceComplete);
+        if (!withAudit)
+            Assert.Contains("tool_payload_or_audit_unavailable:" + TurnId, manifest.Gaps);
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenTailStartsAfterNewline_ShouldRetainFirstCompleteRecord()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        var directory = Directory.CreateDirectory(Path.Join(_root, "audit")).FullName;
+        var path = Path.Join(directory, "turn-token-usage.jsonl");
+        var json = JsonSerializer.Serialize(Usage(snapshot.Id, TurnId, 1), TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord);
+        await File.WriteAllTextAsync(path, "{}\n" + json + "\n", Ct);
+        // Place the tail exactly at the complete record. The following malformed line is ignored.
+        using (var stream = File.OpenWrite(path))
+            stream.SetLength(8 * 1024 * 1024 + 3);
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, usage, audits)
+            .CaptureAsync(BuildSession(snapshot.Id), TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+
+        Assert.Equal(1, Assert.Single(run.Trace.Usage).HarnessCallOrdinal);
+    }
+
     [Fact]
     public async Task SaveAsync_WhenExpired_ShouldRemoveIndexTraceAndOutcomesTogether()
     {
@@ -165,7 +218,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
                 {
                     ToolName = "lookup", Arguments = """{"token":"example-secret"}""", Result = """{"password":"example-secret"}""",
                     Duration = TimeSpan.FromMilliseconds(25), HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId,
-                    HarnessInvocationId = InvocationId
+                    HarnessInvocationId = InvocationId, HarnessAuditOrdinal = 1
                 }
             ]
         });

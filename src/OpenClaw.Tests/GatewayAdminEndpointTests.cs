@@ -2750,6 +2750,13 @@ public sealed partial class GatewayAdminEndpointTests
         using var denied = await harness.Client.GetAsync(route, ct);
         Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
 
+        using var unknown = ArchiveRequest(HttpMethod.Post, route, harness.AuthToken,
+            JsonSerializer.Serialize(new CaptureHarnessEvidenceRequest(session.Id, new string('b', 32)),
+                CoreJsonContext.Default.CaptureHarnessEvidenceRequest));
+        using var unknownResponse = await harness.Client.SendAsync(unknown, ct);
+        Assert.Equal(HttpStatusCode.NotFound, unknownResponse.StatusCode);
+        Assert.False(Directory.Exists(Path.Join(harness.StoragePath, "harness-archive")));
+
         using var create = ArchiveRequest(HttpMethod.Post, route, harness.AuthToken,
             JsonSerializer.Serialize(new CaptureHarnessEvidenceRequest(session.Id, turnId), CoreJsonContext.Default.CaptureHarnessEvidenceRequest));
         using var created = await harness.Client.SendAsync(create, ct);

@@ -240,6 +240,8 @@ public sealed record ChatTurn
 public sealed record ToolInvocation
 {
     public string? HarnessInvocationId { get; init; }
+    /// <summary>Expected audit record ordinal for an actually executed tool, when evidence is enabled.</summary>
+    public int? HarnessAuditOrdinal { get; init; }
     public string? HarnessTurnId { get; init; }
     public string? HarnessSnapshotId { get; init; }
     public string? CallId { get; init; }

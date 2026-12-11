@@ -190,7 +190,7 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
             var name = Path.GetFileName(path);
             if ((name.StartsWith(".write-", StringComparison.Ordinal) && IsId(name[7..]) ||
                  name.StartsWith(".expired-", StringComparison.Ordinal) && IsId(name[9..])) &&
-                IsPrivate(path, directory: true) && Directory.GetLastWriteTimeUtc(path) < now.UtcDateTime.AddDays(-1))
+                IsPrunableStagingDirectory(path) && Directory.GetLastWriteTimeUtc(path) < now.UtcDateTime.AddDays(-1))
             {
                 DeleteRunDirectory(path);
             }
@@ -213,6 +213,19 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
         }
 
         return count;
+    }
+
+    private static bool IsPrunableStagingDirectory(string path)
+    {
+        try
+        {
+            return IsPrivate(path, directory: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Preserve an unreadable or linked directory for operator inspection, but keep pruning other runs.
+            return false;
+        }
     }
 
     private IEnumerable<string> RunDirectories() => Directory.EnumerateDirectories(_root)

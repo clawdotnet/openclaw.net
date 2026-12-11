@@ -2,7 +2,7 @@
 
 The Gateway can preserve a private copy of the retained evidence for a Native or Microsoft Agent Framework turn. The archive joins persisted history, tool audits, and provider usage using runtime-generated IDs. It can also include attributed compaction and meta-skill child turns.
 
-Enable both `OpenClaw:Learning:HarnessIdentityEnabled` and `OpenClaw:Learning:HarnessEvidenceArchiveEnabled` and restart the Gateway. Both settings default to false. Capture runs on operator request outside chat execution. It uses the existing recent audit buffers and scans at most the last 8 MiB of each on-disk audit stream. No additional model or tool calls occur.
+Enable both `OpenClaw:Learning:HarnessIdentityEnabled` and `OpenClaw:Learning:HarnessEvidenceArchiveEnabled` and restart the Gateway. Both settings default to false. Enabling the archive without identity capture is a startup configuration error. Capture runs on operator request outside chat execution. It uses the existing recent audit buffers and scans at most the last 8 MiB of each on-disk audit stream. No additional model or tool calls occur.
 
 ## Operator API
 
@@ -13,7 +13,7 @@ Enable both `OpenClaw:Learning:HarnessIdentityEnabled` and `OpenClaw:Learning:Ha
 | `GET /admin/harness/archive/{id}` | Read a manifest, sanitized detailed trace, and outcome labels by archive run ID. |
 | `POST /admin/harness/archive/{id}/feedback` | Append operator feedback using JSON with a `note` of up to 2,000 characters. |
 
-The routes use trajectory-export authorization. Writes also require operator mutation access and the existing CSRF check for browser sessions. Archive responses use `Cache-Control: no-store`. The ordinary trajectory endpoint and replay fixtures retain their existing schemas.
+The routes use trajectory-export authorization. Writes also require operator mutation access and the existing CSRF check for browser sessions. A turn with no retained terminal record or history returns `404` without using an archive slot. Archive responses use `Cache-Control: no-store`. The ordinary trajectory endpoint and replay fixtures retain their existing schemas.
 
 History preserves its retained positions. Model usage preserves call order within each tracked turn and carries the actual provider and model for each call. Tool audit entries retain their sequence and invocation IDs. Correlation IDs are kept for diagnostics. Elapsed turn time, model time, and per-invocation tool duration are separate measurements. Usage retains its estimated or measured status. Cost is unavailable in this archive.
 
@@ -25,4 +25,4 @@ The initial outcome is `unknown` unless the runtime observed cancellation. The f
 
 The private archive is stored at `Memory.StoragePath/harness-archive/` outside Gateway static-file roots. The store keeps up to 200 runs for 30 days with a 4 MiB serialized trace limit and up to 64 outcome labels per run. Manifest, trace, and outcomes expire together. The Gateway prunes expired runs hourly and before new captures. Archive directories and files use owner-only modes on Unix. On Windows, provision a private inherited ACL on the application data directory.
 
-A full or unavailable store fails the archive request and leaves chat available. Existing redactors and structured credential masking run before evidence is written. Keep these files private because sanitized transcripts can still contain sensitive context.
+A full or unavailable store fails the archive request and leaves chat available. Unreadable runs still count toward the disk cap. Inspect or move them out of the archive manually after preserving any needed evidence; the Gateway does not silently delete them. Existing redactors and structured credential masking run before evidence is written. Keep these files private because sanitized transcripts can still contain sensitive context.
