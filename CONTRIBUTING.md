@@ -6,7 +6,7 @@ For project governance, maintainer roles, sponsorship boundaries, branch protect
 
 ## Prerequisites
 
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0)
+- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) with .NET 10.0.16 or later servicing runtimes. Framework-dependent Gateway and CLI runs require `Microsoft.NETCore.App` 10.0.16 or later; the Gateway also needs `Microsoft.AspNetCore.App` 10.0.16 or later. Use `dotnet --list-runtimes` to check.
 - [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell), available as `pwsh` on `PATH`, for script execution tests and central package policy checks
 - Git
 - A C# editor (VS Code with C# Dev Kit, Visual Studio, or Rider)
