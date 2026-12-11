@@ -27,7 +27,7 @@ They help answer:
 
 The harness-specific body includes:
 
-- `component`: `memory`, `retrieval`, `tools`, `approvals`, `verification`, `routing`, `prompt`, `model_profile`, `pulse`, `security`, `governance`, `context_budget`, `channel`, `sandbox`, or `unknown`
+- `component`: `memory`, `retrieval`, `skills`, `tools`, `approvals`, `verification`, `routing`, `prompt`, `model_profile`, `pulse`, `security`, `governance`, `context_budget`, `channel`, `sandbox`, or `unknown`
 - `failureMode`
 - `proposedChange`
 - `predictedImprovement`
@@ -41,6 +41,7 @@ The harness-specific body includes:
 - `applyMode`
 - `requiresRegression`
 - `regressionCategories`
+- optional `candidate` with a typed edit and predictions
 
 Example:
 
@@ -82,6 +83,7 @@ Additional operator endpoints:
 
 - `POST /admin/learning/proposals/harness-change`
 - `POST /admin/learning/proposals/harness-change/detect`
+- `GET /admin/learning/proposals/{id}/candidate-validation`
 
 Creation and detection are gated by `Learning.HarnessEvolutionEnabled`. The default is `false`, so existing deployments do not expose harness-change proposal generation until an operator enables it. Listing and inspecting existing learning proposals remains available through the normal Learning Queue.
 
@@ -96,13 +98,55 @@ Approving a `manual_only` proposal:
 
 Rejecting a proposal records the rejection and linked Governance Ledger decision.
 
+## Typed Candidates
+
+To accept typed candidates, enable `Learning.HarnessEvolutionEnabled` and [harness identity](HARNESS_IDENTITY.md). Configure `Learning.HarnessCandidateEvaluation` in the Gateway configuration with the operator's evaluation spec ID, evaluator version `1`, the corpus's lowercase SHA-256 digest, and its scenario IDs.
+
+```json
+{
+  "id": "recall-v1",
+  "evaluatorVersion": "1",
+  "corpusSha256": "<64 lowercase hex characters>",
+  "scenarioIds": ["note-budget", "recall-relevant-fact"]
+}
+```
+
+Use the active snapshot ID from a recent operator trajectory export from the same Gateway. This example body goes to `POST /admin/learning/proposals/harness-change`.
+
+```json
+{
+  "component": "memory",
+  "proposedChange": "Reduce the maximum number of recalled notes to four.",
+  "predictedImprovement": "The note budget scenario fits within the context budget.",
+  "rollbackPlan": "Restore the previous recall note limit.",
+  "falsificationTests": ["note-budget", "recall-relevant-fact"],
+  "applyMode": "manual_only",
+  "candidate": {
+    "baseSnapshotId": "<active hs_ ID>",
+    "evaluationSpecId": "recall-v1",
+    "edits": [{ "applyMode": "config_patch", "component": "memory", "recall": { "maxNotes": 4 } }],
+    "expectedTransitions": [{ "scenarioId": "note-budget", "baseline": "fail", "candidate": "pass" }],
+    "atRiskScenarioIds": ["recall-relevant-fact"]
+  }
+}
+```
+
+The supported edits are:
+
+- `config_patch` for `memory`, `retrieval`, or `context_budget`. Set `recall.maxNotes` (1–32), `recall.maxChars` (256–100,000), or both. Recall must already be enabled and the configured memory store must support note search.
+- `skill_update` for `skills`. Supply `skill.name` as a lowercase slug and `skill.markdown` with matching `name` and a nonempty `description` in `SKILL.md` frontmatter, followed by the instructions. The skill must appear in the configured skill index. The managed skill directory may contain `SKILL.md` and OpenClaw.NET's learning metadata. Resource files, links, scripts, reserved names, and symlinks at the managed root or target are rejected. The size limit is the smaller of `Learning.MaxDraftChars` and 16,000 characters.
+
+A proposal normally carries one edit. To combine one recall edit and one skill edit, set `isMultiComponent` to `true`. Each candidate requires at least one `pass` to `fail` or `fail` to `pass` prediction. Use scenario IDs from the configured manifest for both the predictions and the optional at-risk list.
+
+The Gateway saves the canonical payload, its digest, and the evaluation spec digest with the proposal. The candidate-validation endpoint rechecks these bindings against the current Gateway and returns `isValid` with a list of issues. When updating a managed skill, its existing `SKILL.md` must be at most 64,000 characters and still match the loaded skill name, description, and instructions. Reload the skill and create a candidate against the new snapshot if the file has changed. For legacy narrative proposals the endpoint returns HTTP 404. Validation checks the declared scenario manifest. Scenario execution and prediction verdicts belong to the later comparison workflow. All proposals continue through manual review.
+
 ## Risk And Validation
 
 Risk defaults are conservative:
 
 - `security`: critical
 - `approvals`, `tools`, `sandbox`, `governance`, `unknown`: high
-- `memory`, `retrieval`, `verification`, `routing`, `prompt`, `model_profile`, `context_budget`, `channel`: medium
+- `memory`, `retrieval`, `skills`, `verification`, `routing`, `prompt`, `model_profile`, `context_budget`, `channel`: medium
 - `pulse`: low unless it affects notification or channel scope
 
 Validation blocks missing components, missing proposed changes, unsupported apply modes, and auto-apply requests. Warnings surface missing rollback plans, missing falsification tests, vague predicted improvements, security/approval impact, and high-risk proposals without regression categories.

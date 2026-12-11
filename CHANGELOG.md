@@ -18,6 +18,7 @@ All notable changes to this project are tracked in this file.
 
 - Added Core harness snapshot contracts, deterministic hashing, and a local manifest store for runtime attribution.
 - Added opt-in Native and MAF harness attribution for history, tool audit, and usage records, with private manifest persistence and optional IDs in operator trajectory exports.
+- Added typed, review-only harness candidates for managed skill text and memory-recall limits, with deterministic snapshot and scenario manifest validation.
 
 ### MCP v2 Upgrade
 
