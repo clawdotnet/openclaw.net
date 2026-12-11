@@ -64,5 +64,6 @@ public sealed record HarnessTurnAttribution
     public string? HarnessSnapshotId { get; init; }
     public required string Kind { get; init; }
     public required string Status { get; init; }
+    public HarnessEvidenceCounts? Evidence { get; init; }
     public DateTimeOffset CompletedAtUtc { get; init; }
 }

@@ -1785,6 +1785,14 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(HarnessSnapshot))]
 [JsonSerializable(typeof(HarnessSnapshotInput))]
 [JsonSerializable(typeof(HarnessTurnAttribution))]
+[JsonSerializable(typeof(HarnessEvidenceManifest))]
+[JsonSerializable(typeof(List<HarnessEvidenceManifest>))]
+[JsonSerializable(typeof(HarnessEvidenceRun))]
+[JsonSerializable(typeof(HarnessEvidenceTrace))]
+[JsonSerializable(typeof(List<HarnessEvidenceOutcome>))]
+[JsonSerializable(typeof(HarnessEvidenceOutcome))]
+[JsonSerializable(typeof(CaptureHarnessEvidenceRequest))]
+[JsonSerializable(typeof(AppendHarnessFeedbackRequest))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,

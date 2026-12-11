@@ -33,6 +33,8 @@ The session retains up to 128 terminal attribution records. `stable` means the o
 
 The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them. The turn IDs, invocation IDs, and terminal statuses stay in the private records.
 
+Enable the optional [harness evidence archive](HARNESS_EVIDENCE_ARCHIVE.md) to retain a private, joined copy of evidence for a turn and inspect gaps in its capture.
+
 ## Private storage
 
 The Gateway writes manifests asynchronously under `Memory.StoragePath/harness-snapshots/`. A full queue or a failed save leaves the ID unresolved until a later publication succeeds. Turns can complete while writes are pending or the store is unavailable.

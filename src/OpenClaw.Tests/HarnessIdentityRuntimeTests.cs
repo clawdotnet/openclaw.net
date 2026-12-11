@@ -270,16 +270,37 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(child.HarnessSnapshotId, usage.HarnessSnapshotId);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenEvidenceCaptureEnabled_ShouldCountRetainedRecordsAndNumberUsage(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider { RequestTool = true }, maf, enabled: true, evidence: true);
+        var session = NewSession();
+
+        Assert.Equal("done", await runtime.RunAsync(session, "look it up", Ct));
+
+        var evidence = Assert.IsType<HarnessEvidenceCounts>(Assert.Single(session.HarnessTurnAttributions!).Evidence);
+        Assert.Equal(session.History.Count, evidence.History);
+        Assert.Equal(2, evidence.Usage);
+        Assert.Equal(1, evidence.ToolAudits);
+        Assert.False(evidence.CancellationObserved);
+        Assert.True(evidence.ModelTimeMs >= 0);
+        Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
+        Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
+    }
+
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
-        IReadOnlyList<SkillDefinition>? initialSkills = null)
+        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false)
     {
         var client = Substitute.For<IChatClient>();
         var memory = new FileMemoryStore(_storage, 4);
         var config = new GatewayConfig
         {
             Llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
-            Learning = new LearningConfig { HarnessIdentityEnabled = enabled },
+            Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
             {
                 StoragePath = _storage, EnableCompaction = compact, CompactionThreshold = 4, CompactionKeepRecent = 2
@@ -296,7 +317,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             return new AgentRuntime(client, tools, memory, config.Llm, maxHistoryTurns: 20, providerUsage: _usage,
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
-                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2);
+                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config);
         }
 
         var options = Options.Create(new MafOptions { EnableStreaming = true });
