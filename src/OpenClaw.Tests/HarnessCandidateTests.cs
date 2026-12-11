@@ -189,6 +189,10 @@ public sealed class HarnessCandidateTests : IDisposable
         Assert.True((await validator.ValidateAsync(request, runtime, Ct)).Result.IsValid);
         Assert.Equal("no_effective_change", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct)).Result.Issues).Code);
         Assert.Equal(SkillText, await File.ReadAllTextAsync(skillFile, Ct));
+        await File.WriteAllTextAsync(skillFile, SkillText + " Unloaded operator edit.", Ct);
+        Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+        await File.WriteAllTextAsync(skillFile, SkillText.PadRight(64_001), Ct);
+        Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
         File.Delete(skillFile);
         Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
     }

@@ -18,6 +18,7 @@ internal sealed class HarnessCandidateValidationService(
     IHarnessSnapshotStore? snapshots = null,
     IRedactionPipeline? redaction = null)
 {
+    private const int MaximumExistingSkillChars = 64_000;
     private static readonly HashSet<string> ProtectedSkillNames = new(StringComparer.Ordinal)
     {
         "agents", "soul", "identity", "memory",
@@ -210,7 +211,8 @@ internal sealed class HarnessCandidateValidationService(
         var captured = snapshot.Inputs.Any(input => input.Kind == HarnessSnapshotInputKinds.Skill &&
             string.Equals(input.Name, edit.Name, StringComparison.OrdinalIgnoreCase));
         if (existing != (active is not null) || captured != existing || (active is not null &&
-            !ContainsInput(snapshot, HarnessSnapshotInputKinds.Skill, active.Name, active.Instructions)))
+            (!ContainsInput(snapshot, HarnessSnapshotInputKinds.Skill, active.Name, active.Instructions) ||
+             !MatchesManagedSkillOnDisk(directory, active))))
         {
             issues.Add(new("skill_base_unverified", "The managed skill, active catalog, and base snapshot disagree."));
             return;
@@ -227,6 +229,27 @@ internal sealed class HarnessCandidateValidationService(
 
         if (active is not null && active.Description == preview.Description && active.Instructions == preview.Instructions)
             issues.Add(new("no_effective_change", "The skill edit must change the active description or instructions."));
+    }
+
+    private bool MatchesManagedSkillOnDisk(string directory, SkillDefinition active)
+    {
+        var path = Path.Join(directory, "SKILL.md");
+        if (TryGetAttributes(path) is not { } attributes ||
+            (attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0 ||
+            new FileInfo(path).Length == 0)
+        {
+            return false;
+        }
+
+        using var reader = File.OpenText(path);
+        var text = new char[MaximumExistingSkillChars + 1];
+        var length = reader.ReadBlock(text.AsSpan());
+        if (length > MaximumExistingSkillChars)
+            return false;
+
+        var current = SkillLoader.PreviewTextManagedSkill(new string(text, 0, length), directory, config.Skills, NullLogger.Instance);
+        return current is not null && current.Name == active.Name && current.Description == active.Description &&
+            current.Instructions == active.Instructions;
     }
 
     private static bool HasTextOnlyFrontmatter(string markdown)
