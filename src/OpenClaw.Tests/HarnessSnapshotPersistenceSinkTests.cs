@@ -15,7 +15,7 @@ public sealed class HarnessSnapshotPersistenceSinkTests
     [Fact]
     public async Task StopAsync_WhenManifestsAreQueued_ShouldDrainAndStoreUniqueIds()
     {
-        var directory = Path.Combine(Path.GetTempPath(), "openclaw-snapshot-" + Guid.NewGuid().ToString("N"));
+        var directory = Path.Join(Path.GetTempPath(), "openclaw-snapshot-" + Guid.NewGuid().ToString("N"));
         try
         {
             using var store = new FileHarnessSnapshotStore(directory);

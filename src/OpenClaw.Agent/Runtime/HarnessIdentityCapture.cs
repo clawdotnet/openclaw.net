@@ -23,16 +23,25 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
         {
             // Publish an incomplete generation before exposing any new prompt, catalog or adapter state.
             Volatile.Write(ref _generation, new Generation(null));
-            mutate();
             try
             {
-                var snapshot = capture();
-                Volatile.Write(ref _generation, new Generation(snapshot.Id));
-                sink.Publish(snapshot);
+                mutate();
             }
             catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
             {
-                logger?.LogWarning(ex, "Harness definition capture or publication failed.");
+                // A failed reload may already have changed part of the catalog. Do not attribute it to the old definition.
+                logger?.LogWarning(ex, "Harness definition reload failed. Attribution is incomplete until a later successful capture.");
+                throw;
+            }
+            try
+            {
+                var snapshot = capture();
+                sink.Publish(snapshot);
+                Volatile.Write(ref _generation, new Generation(snapshot.Id));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException and not StackOverflowException)
+            {
+                logger?.LogWarning(ex, "Harness definition capture or publication failed. Attribution is incomplete until a later successful capture.");
             }
         }
     }

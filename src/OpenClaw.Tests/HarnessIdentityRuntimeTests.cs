@@ -18,7 +18,7 @@ namespace OpenClaw.Tests;
 
 public sealed class HarnessIdentityRuntimeTests : IDisposable
 {
-    private readonly string _storage = Path.Combine(Path.GetTempPath(), "openclaw-identity-" + Guid.NewGuid().ToString("N"));
+    private readonly string _storage = Path.Join(Path.GetTempPath(), "openclaw-identity-" + Guid.NewGuid().ToString("N"));
     private readonly ProviderUsageTracker _usage = new();
     private readonly ToolAuditLog _audit = new(null);
     private readonly RecordingSink _sink = new();
@@ -147,7 +147,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     public async Task Run_WhenSkillBodyReloadsDuringTurn_ShouldMarkTheOnDemandLoadAsMixed(bool maf)
     {
         using var services = new ServiceCollection().BuildServiceProvider();
-        var file = Path.Combine(_storage, "skills", "harness-test-skill", "SKILL.md");
+        var file = Path.Join(_storage, "skills", "harness-test-skill", "SKILL.md");
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         const string header = "---\nname: harness-test-skill\ndescription: Look up a test instruction.\n---\n";
         await File.WriteAllTextAsync(file, header + "Initial instructions.", Ct);
@@ -200,6 +200,26 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(compaction.TurnId, session.History[0].HarnessTurnId);
         Assert.Equal(parent.TurnId, session.History[^1].HarnessTurnId);
         Assert.Contains(_usage.RecentTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenNativeHistoryCompacts_ShouldAccountForBothCallsRegardlessOfIdentity(bool enabled)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider(), maf: false, enabled, compact: true);
+        var session = NewSession();
+        for (var i = 0; i < 6; i++)
+            session.History.Add(new ChatTurn { Role = i % 2 == 0 ? "user" : "assistant", Content = "earlier exchange" });
+
+        Assert.Equal("done", await runtime.RunAsync(session, "continue", Ct));
+
+        var records = _usage.RecentTurns(session.Id);
+        Assert.Equal(2, records.Count);
+        Assert.All(records, record => Assert.Equal(enabled, record.HarnessTurnId is not null));
+        Assert.Equal(12, session.GetTotalTokens());
+        Assert.Equal(8, Assert.Single(_usage.Snapshot()).InputTokens);
     }
 
     [Fact]
@@ -268,6 +288,36 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(parent.HarnessSnapshotId, child.HarnessSnapshotId);
         var usage = Assert.Single(_usage.RecentTurns(session.Id), entry => entry.HarnessTurnId == child.TurnId);
         Assert.Equal(child.HarnessSnapshotId, usage.HarnessSnapshotId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task InvokeMetaSkillAsync_WhenCalledDirectly_ShouldExecuteAndAccountRegardlessOfIdentity(bool maf, bool enabled)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var skill = new SkillDefinition
+        {
+            Name = "identity-flow", Description = "Test direct meta execution", Instructions = "Use the summarize step.",
+            Location = "/skills/identity-flow", Kind = SkillKind.Meta, FinalTextMode = "step:summarize",
+            Composition = new MetaSkillComposition
+            {
+                Steps = [new MetaSkillStepDefinition { Id = "summarize", Kind = "llm_chat" }]
+            }
+        };
+        var runtime = CreateRuntime(services, new Provider(), maf, enabled, initialSkills: [skill]);
+        var session = NewSession();
+
+        Assert.Contains("not found", await runtime.InvokeMetaSkillAsync(session, "missing", "input", Ct));
+        Assert.Empty(session.HarnessTurnAttributions ?? []);
+        Assert.Contains("done", await runtime.InvokeMetaSkillAsync(session, skill.Name, "input", Ct));
+
+        var usage = Assert.Single(_usage.RecentTurns(session.Id));
+        Assert.Equal(enabled, usage.HarnessTurnId is not null);
+        Assert.Equal(6, session.GetTotalTokens());
+        Assert.Equal(4, Assert.Single(_usage.Snapshot()).InputTokens);
     }
 
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
