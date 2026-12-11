@@ -101,7 +101,7 @@ internal static class CoreServicesExtensions
         if (config.Learning.HarnessIdentityEnabled)
         {
             services.AddSingleton<IHarnessSnapshotStore>(_ =>
-                new FileHarnessSnapshotStore(Path.Combine(config.Memory.StoragePath, "harness-snapshots")));
+                new FileHarnessSnapshotStore(Path.Join(config.Memory.StoragePath, "harness-snapshots")));
             services.AddSingleton<HarnessSnapshotPersistenceSink>();
             services.AddSingleton<IHarnessSnapshotSink>(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());
             services.AddHostedService(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());

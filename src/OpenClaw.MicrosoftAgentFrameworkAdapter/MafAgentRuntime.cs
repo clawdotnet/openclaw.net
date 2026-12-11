@@ -1137,7 +1137,6 @@ public sealed class MafAgentRuntime : IAgentRuntime
             return "Error: Meta skill invocation is disabled by runtime policy.";
 
         var callerExecution = AgentExecutionContextScope.TryGetCurrent();
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
 
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
@@ -1224,6 +1223,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
+        using var attribution = _harnessIdentity?.Begin(session, "meta");
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
@@ -1234,7 +1234,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             ChannelId = session.ChannelId
         };
 
-        using var executionScope = attribution is null ? null : AgentExecutionContextScope.Push(new AgentExecutionContext
+        using var executionScope = AgentExecutionContextScope.Push(new AgentExecutionContext
         {
             Session = session,
             TurnContext = turnCtx,
