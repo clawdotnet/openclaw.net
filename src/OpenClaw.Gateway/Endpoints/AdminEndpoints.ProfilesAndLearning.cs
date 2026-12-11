@@ -27,6 +27,11 @@ namespace OpenClaw.Gateway.Endpoints;
 
 internal static partial class AdminEndpoints
 {
+    private static readonly CoreJsonContext HarnessProposalRequestJson = new(new JsonSerializerOptions(CoreJsonContext.Default.Options)
+    {
+        AllowDuplicateProperties = false
+    });
+
     private static void MapProfilesAndLearningEndpoints(WebApplication app, AdminEndpointServices services)
     {
         var startup = services.Startup;
@@ -197,16 +202,20 @@ internal static partial class AdminEndpoints
                 return authResult.Failure;
             var auth = authResult.Authorization!;
 
-            var requestPayload = await ReadJsonBodyAsync(ctx, CoreJsonContext.Default.HarnessEvolutionProposalCreateRequest);
-            if (requestPayload.Failure is not null)
-                return requestPayload.Failure;
-            if (requestPayload.Value is null)
-                return Results.BadRequest(new MutationResponse { Success = false, Error = "Harness change proposal payload is required." });
-
             LearningProposal proposal;
             try
             {
-                proposal = await learningService.CreateHarnessChangeProposalAsync(requestPayload.Value, ctx.RequestAborted);
+                var requestPayload = await ReadJsonBodyAsync(ctx, HarnessProposalRequestJson.HarnessEvolutionProposalCreateRequest);
+                if (requestPayload.Failure is not null)
+                    return requestPayload.Failure;
+                if (requestPayload.Value is null)
+                    return Results.BadRequest(new MutationResponse { Success = false, Error = "Harness change proposal payload is required." });
+
+                proposal = await learningService.CreateHarnessChangeProposalAsync(requestPayload.Value, ctx.RequestAborted, runtime.AgentRuntime);
+            }
+            catch (JsonException)
+            {
+                return Results.BadRequest(new MutationResponse { Success = false, Error = "Harness change proposal JSON is malformed or contains unsupported candidate fields." });
             }
             catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
             {
@@ -294,6 +303,18 @@ internal static partial class AdminEndpoints
                 return Results.NotFound(new MutationResponse { Success = false, Error = "Proposal not found." });
 
             return Results.Json(detail, CoreJsonContext.Default.LearningProposalDetailResponse);
+        });
+
+        app.MapGet("/admin/learning/proposals/{id}/candidate-validation", async (HttpContext ctx, string id) =>
+        {
+            var authResult = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: false, endpointScope: "admin.learning");
+            if (authResult.Failure is not null)
+                return authResult.Failure;
+
+            var result = await learningService.RevalidateHarnessCandidateAsync(id, runtime.AgentRuntime, ctx.RequestAborted);
+            return result is null
+                ? Results.NotFound(new MutationResponse { Success = false, Error = "Typed candidate not found." })
+                : Results.Json(result, CoreJsonContext.Default.HarnessCandidateValidationResult);
         });
 
         app.MapPost("/admin/learning/proposals/{id}/approve", async (HttpContext ctx, string id) =>

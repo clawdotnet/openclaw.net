@@ -1,0 +1,333 @@
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using OpenClaw.Agent;
+using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Features;
+using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
+using OpenClaw.Core.Skills;
+using OpenClaw.Gateway;
+using Xunit;
+
+namespace OpenClaw.Tests;
+
+public sealed class HarnessCandidateTests : IDisposable
+{
+    private const string SkillText = "---\nname: compact-notes\ndescription: Keep project notes concise\n---\nSummarize known project facts in one sentence.";
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "openclaw-candidate-tests", Guid.NewGuid().ToString("N"));
+    private readonly GatewayConfig _config = new();
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    public HarnessCandidateTests()
+    {
+        _config.Skills.Load.ManagedRoot = Path.Combine(_root, "managed");
+        _config.Learning.HarnessEvolutionEnabled = true;
+        _config.Learning.HarnessCandidateEvaluation = new HarnessCandidateEvaluationSpec
+        {
+            Id = "notes-v1",
+            EvaluatorVersion = "1",
+            CorpusSha256 = new string('a', 64),
+            ScenarioIds = ["note-budget", "recall-fact", "recall-citation"]
+        };
+        _config.Memory.Recall = new MemoryRecallConfig { Enabled = true, MaxNotes = 6, MaxChars = 2000 };
+    }
+
+    [Fact]
+    public void Validate_WhenOrderAndLineEndingsDiffer_ShouldBindIdenticalPayloadAndSpec()
+    {
+        var request = Request(Snapshot().Id, SkillEdit(), RecallEdit(4)) with
+        {
+            ExpectedTransitions = [new("recall-fact", "fail", "pass"), new("note-budget", "fail", "pass")],
+            AtRiskScenarioIds = ["recall-citation", "recall-fact"]
+        };
+        var spec = _config.Learning.HarnessCandidateEvaluation!;
+        var reordered = request with
+        {
+            Edits = [RecallEdit(4), SkillEdit(markdown: SkillText.Replace("\n", "\r\n", StringComparison.Ordinal))],
+            ExpectedTransitions = request.ExpectedTransitions.Reverse().ToArray(),
+            AtRiskScenarioIds = request.AtRiskScenarioIds.Reverse().ToArray()
+        };
+
+        var first = HarnessCandidateValidator.Validate(request, spec);
+        var second = HarnessCandidateValidator.Validate(reordered, spec with { ScenarioIds = spec.ScenarioIds.Reverse().ToArray() });
+
+        Assert.True(first.Result.IsValid);
+        Assert.True(second.Result.IsValid);
+        Assert.Equal(first.Candidate!.PayloadDigest, second.Candidate!.PayloadDigest);
+        Assert.Equal(first.Candidate.EvaluationSpecDigest, second.Candidate.EvaluationSpecDigest);
+        Assert.NotEqual(first.Candidate.PayloadDigest,
+            HarnessCandidateValidator.Validate(request with { Edits = [SkillEdit(), RecallEdit(5)] }, spec).Candidate!.PayloadDigest);
+    }
+
+    [Theory]
+    [InlineData("../outside")]
+    [InlineData("..\\outside")]
+    [InlineData("/tmp/absolute")]
+    [InlineData("c:\\absolute")]
+    [InlineData("skill:stream")]
+    [InlineData("skill%2fchild")]
+    public void Validate_WhenSkillNameEncodesPath_ShouldReject(string name)
+    {
+        var request = Request(Snapshot().Id, SkillEdit(name));
+        var outcome = HarnessCandidateValidator.Validate(request, _config.Learning.HarnessCandidateEvaluation);
+
+        Assert.Null(outcome.Candidate);
+        Assert.Contains(outcome.Result.Issues, issue => issue.Code == "invalid_skill_payload");
+    }
+
+    [Fact]
+    public void Validate_WhenInterventionsConflictOrExceedLimits_ShouldReportEachIssue()
+    {
+        var request = Request(Snapshot().Id, RecallEdit(0), RecallEdit(33) with { Component = "memory" }) with
+        {
+            IsMultiComponent = false,
+            ExpectedTransitions = [new("note-budget", "pass", "pass"), new("note-budget", "fail", "pass")],
+            AtRiskScenarioIds = ["missing"]
+        };
+
+        var outcome = HarnessCandidateValidator.Validate(request, _config.Learning.HarnessCandidateEvaluation);
+
+        Assert.Null(outcome.Candidate);
+        Assert.Equal(
+            ["multi_component_flag_mismatch", "recall_value_invalid", "recall_value_invalid", "duplicate_edit", "invalid_transition", "duplicate_prediction", "unknown_scenario"],
+            outcome.Result.Issues.Select(issue => issue.Code));
+    }
+
+    [Fact]
+    public void Validate_WhenEditOrEvaluatorIsUnsupported_ShouldReject()
+    {
+        var spec = _config.Learning.HarnessCandidateEvaluation!;
+        var request = Request(Snapshot().Id, RecallEdit(4) with { Component = "approvals" });
+
+        var outcome = HarnessCandidateValidator.Validate(request, spec with { EvaluatorVersion = "2" });
+
+        Assert.Null(outcome.Candidate);
+        Assert.Contains(outcome.Result.Issues, issue => issue.Code == "evaluator_version_unsupported");
+        Assert.Contains(outcome.Result.Issues, issue => issue.Code == "unsupported_edit");
+        Assert.Contains(
+            HarnessCandidateValidator.Validate(request with { Edits = [SkillEdit(markdown: new string('a', 16_001))] }, spec).Result.Issues,
+            issue => issue.Code == "invalid_skill_payload");
+    }
+
+    [Fact]
+    public void Validate_WhenAtRiskScenariosAreOmitted_ShouldUseAnEmptyList()
+    {
+        var json = $$$"""
+            {"baseSnapshotId":"{{{Snapshot().Id}}}","evaluationSpecId":"notes-v1",
+             "edits":[{"applyMode":"config_patch","component":"memory","recall":{"maxNotes":4}}],
+             "expectedTransitions":[{"scenarioId":"note-budget","baseline":"fail","candidate":"pass"}]}
+            """;
+        var request = JsonSerializer.Deserialize(json, CoreJsonContext.Default.HarnessCandidateRequest)!;
+
+        var outcome = HarnessCandidateValidator.Validate(request, _config.Learning.HarnessCandidateEvaluation);
+
+        Assert.True(outcome.Result.IsValid);
+        Assert.Empty(outcome.Candidate!.Payload.AtRiskScenarioIds);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenBaseOrRecallDoesNotMatch_ShouldReject()
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var request = Request(snapshot.Id, RecallEdit(4));
+
+        Assert.True((await validator.ValidateAsync(request, runtime, Ct)).Result.IsValid);
+        Assert.Equal("no_effective_change", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, RecallEdit(6)), runtime, Ct)).Result.Issues).Code);
+        _config.Memory.Recall.MaxNotes = 8;
+        Assert.Equal("recall_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+        runtime.CurrentHarnessSnapshotId.Returns(new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build().Id);
+        Assert.Equal("stale_base_snapshot", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+
+        runtime.CurrentHarnessSnapshotId.Returns(snapshot.Id);
+        var unavailable = new HarnessCandidateValidationService(_config, Substitute.For<IMemoryStore>());
+        Assert.Equal("base_snapshot_unavailable", Assert.Single((await unavailable.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenProviderCannotSearchNotes_ShouldRejectRecall()
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot, Substitute.For<IMemoryStore>());
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, RecallEdit(4)), runtime, Ct);
+
+        Assert.Equal("recall_unavailable", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenSkillIsDiscoverable_ShouldPreviewWithoutWriting()
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var request = Request(snapshot.Id, SkillEdit());
+
+        Assert.True((await validator.ValidateAsync(request, runtime, Ct)).Result.IsValid);
+        Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+        _config.Skills.Entries["compact-notes"] = new SkillEntryConfig { Enabled = false };
+        Assert.Equal("skill_not_discoverable", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+        Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenUpdatingManagedSkill_ShouldRequireTheActiveSkillInTheSnapshot()
+    {
+        var managed = _config.Skills.Load.ManagedRoot!;
+        var directory = Directory.CreateDirectory(Path.Combine(managed, "compact-notes"));
+        var skillFile = Path.Combine(directory.FullName, "SKILL.md");
+        await File.WriteAllTextAsync(skillFile, SkillText, Ct);
+        _config.Skills.Load.IncludeBundled = false;
+        var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+            .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions)
+            .Build();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.LoadedSkills.Returns([skill]);
+        var request = Request(snapshot.Id, SkillEdit(markdown: SkillText + " Cite its source."));
+
+        Assert.True((await validator.ValidateAsync(request, runtime, Ct)).Result.IsValid);
+        Assert.Equal("no_effective_change", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct)).Result.Issues).Code);
+        Assert.Equal(SkillText, await File.ReadAllTextAsync(skillFile, Ct));
+        File.Delete(skillFile);
+        Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenSkillHasResourcesOrProtectedName_ShouldReject()
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var resource = Request(snapshot.Id, SkillEdit(markdown: SkillText + "\nRead [examples](references/examples.md)."));
+        var frontmatter = Request(snapshot.Id, SkillEdit(markdown: SkillText.Replace("\n---\n", "\nmetadata: {}\n---\n", StringComparison.Ordinal)));
+
+        Assert.Equal("skill_resource_unsupported", Assert.Single((await validator.ValidateAsync(resource, runtime, Ct)).Result.Issues).Code);
+        Assert.Equal("skill_frontmatter_unsupported", Assert.Single((await validator.ValidateAsync(frontmatter, runtime, Ct)).Result.Issues).Code);
+        Assert.Equal("protected_skill_name", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit("soul")), runtime, Ct)).Result.Issues).Code);
+
+        runtime.LoadedSkills.Returns([new SkillDefinition
+        {
+            Name = "compact-notes", Description = "Workspace skill", Instructions = "Existing instructions",
+            Location = Path.Combine(_root, "workspace", "compact-notes"), Source = SkillSource.Workspace
+        }]);
+        Assert.Equal("protected_skill_name", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct)).Result.Issues).Code);
+        Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ValidateAsync_WhenManagedPathIsSymlink_ShouldReject(bool linkRoot)
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside"));
+        var managed = _config.Skills.Load.ManagedRoot!;
+        if (linkRoot)
+        {
+            Directory.CreateSymbolicLink(managed, outside.FullName);
+            _config.Skills.Load.ManagedRoot += Path.DirectorySeparatorChar;
+        }
+        else
+        {
+            Directory.CreateDirectory(managed);
+            Directory.CreateSymbolicLink(Path.Combine(managed, "compact-notes"), outside.FullName);
+        }
+
+        var outcome = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("skill_path_escape", Assert.Single(outcome.Result.Issues).Code);
+        Assert.Empty(outside.EnumerateFileSystemInfos());
+    }
+
+    [Fact]
+    public async Task CreateHarnessChangeProposalAsync_WhenTypedCandidateIsValid_ShouldPersistAndReviewWithoutApplying()
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, memory) = CreateValidator(snapshot);
+        var store = new FileFeatureStore(_root);
+        var service = new LearningService(_config.Learning, store, store, store, (ISessionSearchStore)memory,
+            NullLogger<LearningService>.Instance, candidateValidation: validator);
+        HarnessEvolutionProposalCreateRequest Proposal(int maxNotes) => new()
+        {
+            Component = HarnessEvolutionComponents.Memory,
+            ProposedChange = "Reduce the note count limit.",
+            Candidate = Request(snapshot.Id, RecallEdit(maxNotes))
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(async () => await service.CreateHarnessChangeProposalAsync(Proposal(33), Ct, runtime));
+        Assert.Empty(await service.ListAsync(null, LearningProposalKind.HarnessChange, Ct));
+
+        var proposal = await service.CreateHarnessChangeProposalAsync(Proposal(4), Ct, runtime);
+        var duplicate = await service.CreateHarnessChangeProposalAsync(Proposal(4), Ct, runtime);
+        var distinct = await service.CreateHarnessChangeProposalAsync(Proposal(3), Ct, runtime);
+
+        Assert.Equal(proposal.Id, duplicate.Id);
+        Assert.NotEqual(proposal.Id, distinct.Id);
+        var persisted = await new FileFeatureStore(_root).GetProposalAsync(proposal.Id, Ct);
+        var candidate = persisted!.HarnessEvolution!.Candidate!;
+        Assert.Equal(proposal.HarnessEvolution!.Candidate!.PayloadDigest, candidate.PayloadDigest);
+        Assert.Equal(HarnessEvolutionApplyModes.ManualOnly, persisted.HarnessEvolution.ApplyMode);
+        Assert.True((await service.RevalidateHarnessCandidateAsync(proposal.Id, runtime, Ct))!.IsValid);
+
+        var approved = await service.ApproveAsync(proposal.Id, runtime, Ct);
+        Assert.Equal(LearningProposalStatus.Approved, approved!.Status);
+        Assert.Equal(candidate.PayloadDigest, approved.HarnessEvolution!.Candidate!.PayloadDigest);
+        Assert.Equal(6, _config.Memory.Recall.MaxNotes);
+        await runtime.DidNotReceive().ReloadSkillsAsync(Arg.Any<CancellationToken>());
+
+        var tampered = candidate with { Payload = Request(snapshot.Id, RecallEdit(2)) };
+        Assert.Equal("payload_digest_mismatch", Assert.Single((await validator.RevalidateAsync(tampered, runtime, Ct)).Issues).Code);
+        _config.Learning.HarnessCandidateEvaluation = _config.Learning.HarnessCandidateEvaluation! with { CorpusSha256 = new string('b', 64) };
+        Assert.Equal("evaluation_spec_changed", Assert.Single((await service.RevalidateHarnessCandidateAsync(proposal.Id, runtime, Ct))!.Issues).Code);
+    }
+
+    private HarnessSnapshot Snapshot() => new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+        .AddSetting("memory.recall", HarnessCanonicalJson.Canonicalize(
+            JsonSerializer.Serialize(_config.Memory.Recall, CoreJsonContext.Default.MemoryRecallConfig)))
+        .Build();
+
+    private (HarnessCandidateValidationService Validator, IAgentRuntime Runtime, IMemoryStore Memory) CreateValidator(
+        HarnessSnapshot snapshot, IMemoryStore? memory = null)
+    {
+        var store = Substitute.For<IHarnessSnapshotStore>();
+        store.GetAsync(snapshot.Id, Arg.Any<CancellationToken>()).Returns(new ValueTask<HarnessSnapshot?>(snapshot));
+        memory ??= Substitute.For<IMemoryStore, IMemoryNoteSearch, ISessionSearchStore>();
+        var runtime = Substitute.For<IAgentRuntime>();
+        runtime.CurrentHarnessSnapshotId.Returns(snapshot.Id);
+        runtime.LoadedSkills.Returns(Array.Empty<SkillDefinition>());
+        return (new HarnessCandidateValidationService(_config, memory, store), runtime, memory);
+    }
+
+    private static HarnessCandidateRequest Request(string baseId, params HarnessCandidateEdit[] edits) => new()
+    {
+        BaseSnapshotId = baseId,
+        EvaluationSpecId = "notes-v1",
+        Edits = edits,
+        IsMultiComponent = edits.Length > 1,
+        ExpectedTransitions = [new("note-budget", "fail", "pass")]
+    };
+
+    private static HarnessCandidateEdit RecallEdit(int maxNotes) => new()
+    {
+        ApplyMode = HarnessEvolutionApplyModes.ConfigPatch,
+        Component = HarnessEvolutionComponents.Memory,
+        Recall = new HarnessCandidateRecall { MaxNotes = maxNotes }
+    };
+
+    private static HarnessCandidateEdit SkillEdit(string name = "compact-notes", string markdown = SkillText) => new()
+    {
+        ApplyMode = HarnessEvolutionApplyModes.SkillUpdate,
+        Component = HarnessEvolutionComponents.Skills,
+        Skill = new HarnessCandidateSkill(name, markdown)
+    };
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+}

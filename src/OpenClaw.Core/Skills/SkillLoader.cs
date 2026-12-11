@@ -52,9 +52,7 @@ public static class SkillLoader
         // 3. Managed/local skills
         if (config.Load.IncludeManaged)
         {
-            var managedDir = string.IsNullOrWhiteSpace(config.Load.ManagedRoot)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".openclaw", "skills")
-                : NormalizeManagedRootPath(config.Load.ManagedRoot, logger);
+            var managedDir = ResolveManagedRoot(config.Load, logger);
             if (managedDir is not null && TryDirectoryExists(managedDir))
                 ScanDirectory(managedDir, SkillSource.Managed, allSkills, logger, scanSubdirectories);
         }
@@ -81,29 +79,8 @@ public static class SkillLoader
         var eligible = new List<SkillDefinition>();
         foreach (var (name, skill) in allSkills)
         {
-            // AllowBundled filter
-            if (skill.Source == SkillSource.Bundled &&
-                config.AllowBundled.Length > 0 &&
-                !config.AllowBundled.Contains(name, StringComparer.OrdinalIgnoreCase))
-            {
-                logger.LogDebug("Skill '{Name}' skipped (not in allowBundled)", name);
+            if (!IsEligible(name, skill, config, logger))
                 continue;
-            }
-
-            // Per-skill entry disable
-            var configKey = skill.Metadata.SkillKey ?? name;
-            if (config.Entries.TryGetValue(configKey, out var entry) && !entry.Enabled)
-            {
-                logger.LogDebug("Skill '{Name}' disabled by config", name);
-                continue;
-            }
-
-            // Requirement gating (unless always=true)
-            if (!skill.Metadata.Always && !CheckRequirements(skill, config, logger))
-            {
-                logger.LogDebug("Skill '{Name}' skipped (requirements not met)", name);
-                continue;
-            }
 
             eligible.Add(skill);
         }
@@ -112,6 +89,49 @@ public static class SkillLoader
             eligible.Count, allSkills.Count);
 
         return eligible;
+    }
+
+    internal static string? ResolveManagedRoot(SkillLoadConfig config, ILogger logger)
+        => string.IsNullOrWhiteSpace(config.ManagedRoot)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".openclaw", "skills")
+            : NormalizeManagedRootPath(config.ManagedRoot, logger);
+
+    internal static SkillDefinition? PreviewTextManagedSkill(string content, string skillDir, SkillsConfig config, ILogger logger)
+    {
+        if (!config.Enabled || !config.Load.IncludeManaged)
+            return null;
+
+        var skill = ParseSkillContent(content, skillDir, SkillSource.Managed, discoverAttachments: false);
+        return skill is not null && IsEligible(skill.Name, skill, config, logger) ? skill : null;
+    }
+
+    private static bool IsEligible(string name, SkillDefinition skill, SkillsConfig config, ILogger logger)
+    {
+        // AllowBundled filter
+        if (skill.Source == SkillSource.Bundled &&
+            config.AllowBundled.Length > 0 &&
+            !config.AllowBundled.Contains(name, StringComparer.OrdinalIgnoreCase))
+        {
+            logger.LogDebug("Skill '{Name}' skipped (not in allowBundled)", name);
+            return false;
+        }
+
+        // Per-skill entry disable
+        var configKey = skill.Metadata.SkillKey ?? name;
+        if (config.Entries.TryGetValue(configKey, out var entry) && !entry.Enabled)
+        {
+            logger.LogDebug("Skill '{Name}' disabled by config", name);
+            return false;
+        }
+
+        // Requirement gating (unless always=true)
+        if (!skill.Metadata.Always && !CheckRequirements(skill, config, logger))
+        {
+            logger.LogDebug("Skill '{Name}' skipped (requirements not met)", name);
+            return false;
+        }
+
+        return true;
     }
 
     private static string? NormalizeManagedRootPath(string managedRoot, ILogger logger)
@@ -376,7 +396,7 @@ public static class SkillLoader
     /// <summary>
     /// Parse SKILL.md content. Separated from file I/O for testing.
     /// </summary>
-    internal static SkillDefinition? ParseSkillContent(string content, string skillDir, SkillSource source)
+    internal static SkillDefinition? ParseSkillContent(string content, string skillDir, SkillSource source, bool discoverAttachments = true)
     {
         // Split frontmatter from body
         if (!content.StartsWith("---"))
@@ -525,10 +545,9 @@ public static class SkillLoader
         // Progressive disclosure (level 3): surface auxiliary files under
         // references/ and scripts/ in the manifest. The full file content is
         // *not* loaded here — only the listing — so the model can fetch on demand.
-        var resources = ScanSkillResources(skillDir);
-
-        var artifactContract = TryLoadArtifactContract(skillDir, null);
-        var projectionContractDiscovery = TryLoadProjectionContracts(skillDir, null);
+        var resources = discoverAttachments ? ScanSkillResources(skillDir) : [];
+        var artifactContract = discoverAttachments ? TryLoadArtifactContract(skillDir, null) : null;
+        var projectionContractDiscovery = discoverAttachments ? TryLoadProjectionContracts(skillDir, null) : null;
 
         return new SkillDefinition
         {
@@ -550,8 +569,8 @@ public static class SkillLoader
             CommandArgMode = commandArgMode,
             Resources = resources,
             ArtifactContract = artifactContract,
-            ProjectionContracts = projectionContractDiscovery.Contracts,
-            ProjectionDiscovery = projectionContractDiscovery.Discovery
+            ProjectionContracts = projectionContractDiscovery?.Contracts ?? [],
+            ProjectionDiscovery = projectionContractDiscovery?.Discovery
         };
     }
 
