@@ -980,26 +980,10 @@ public sealed class AgentRuntime : IAgentRuntime
     private async Task<LlmExecutionResult> CallMetaLlmAsync(
         Session session, List<ChatMessage> messages, ChatOptions options, TurnContext turnCtx, CancellationToken ct)
     {
-        var startedAt = Stopwatch.GetTimestamp();
+        var started = Stopwatch.GetTimestamp();
         var result = await CallLlmWithResilienceAsync(session, messages, options, turnCtx, ct);
-        turnCtx.RecordLlmCall(Stopwatch.GetElapsedTime(startedAt), 0, 0);
-        RecordAuxiliaryHarnessUsage(session, messages, turnCtx, result);
+        _accounting.RecordLlmResultUsage(session, turnCtx, Stopwatch.GetElapsedTime(started), messages, result, skillPromptLength: 0);
         return result;
-    }
-
-    private void RecordAuxiliaryHarnessUsage(
-        Session session, IReadOnlyList<ChatMessage> messages, TurnContext turnCtx, LlmExecutionResult result)
-    {
-        if (turnCtx.HarnessTurnId is null)
-            return;
-
-        var usage = result.Response.Usage;
-        var input = usage?.InputTokenCount ?? 0;
-        var cache = PromptCacheUsageExtractor.FromUsage(usage);
-        RecordTurnUsage(session, result.ProviderId, result.ModelId, input, usage?.OutputTokenCount ?? 0,
-            cache.CacheReadTokens, cache.CacheWriteTokens,
-            usage is null ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, input, 0) : new InputTokenComponentEstimate(),
-            usage is null, turnCtx);
     }
 
     private Task<LlmExecutionResult> CallLlmWithResilienceAsync(
@@ -1104,16 +1088,7 @@ public sealed class AgentRuntime : IAgentRuntime
             var response = await CallLlmWithResilienceAsync(session, summaryMessages, summaryOptions, compactionTurnCtx, ct);
             summarySw.Stop();
 
-            var summaryInputTokens = response.Response.Usage?.InputTokenCount ?? 0;
-            var summaryOutputTokens = response.Response.Usage?.OutputTokenCount ?? 0;
-            session.AddTokenUsage(summaryInputTokens, summaryOutputTokens);
-            _recordContractTurnUsage?.Invoke(session, response.ProviderId, response.ModelId, summaryInputTokens, summaryOutputTokens);
-            compactionTurnCtx.RecordLlmCall(summarySw.Elapsed, summaryInputTokens, summaryOutputTokens);
-            _metrics?.IncrementLlmCalls();
-            _metrics?.AddInputTokens(summaryInputTokens);
-            _metrics?.AddOutputTokens(summaryOutputTokens);
-
-            RecordAuxiliaryHarnessUsage(session, summaryMessages, compactionTurnCtx, response);
+            _accounting.RecordLlmResultUsage(session, compactionTurnCtx, summarySw.Elapsed, summaryMessages, response, skillPromptLength: 0);
 
             var summary = response.Response.Text ?? "";
 
@@ -1418,8 +1393,6 @@ public sealed class AgentRuntime : IAgentRuntime
         if (!_metaSkillsEnabled)
             return "Error: Meta skill invocation is disabled by runtime policy.";
 
-        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
-
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1505,6 +1478,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
+        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,

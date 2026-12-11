@@ -31,7 +31,7 @@ The runtimes attach the opening definition ID and a runtime-generated turn ID to
 
 The session retains up to 128 terminal attribution records. `stable` means the observed definition stayed at one generation. `mixed` means the active generation changed before the turn closed, even when the definition returned to the same ID. `incomplete` means the turn opened without a definition ID. This status tracks changes to the captured inputs. Snapshot coverage is separately incomplete for the missing inputs listed below. Treat a mixed turn, a missing terminal record, or an unresolved manifest as ineligible for comparison.
 
-The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them. The turn IDs, invocation IDs, and terminal statuses stay in the private records.
+The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them, and trajectory exports do not include turn IDs, invocation IDs, or terminal attribution statuses. Other authorized session, usage, and diagnostic views may expose the correlation IDs carried by their underlying records. A failed definition reload leaves subsequent attribution incomplete and logs a warning until the next successful capture; it does not reuse an ID for a potentially changed definition.
 
 Enable the optional [harness evidence archive](HARNESS_EVIDENCE_ARCHIVE.md) to retain a private, joined copy of evidence for a turn and inspect gaps in its capture.
 
