@@ -204,7 +204,7 @@ public sealed class AgentRuntime : IAgentRuntime
             profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix);
         if (harnessSnapshotSink is { } snapshotSink)
         {
-            _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger);
+            _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger, gatewayConfig?.Learning.HarnessEvidenceArchiveEnabled == true);
             _harnessSettings = new HarnessSnapshotSettings
             {
                 Provider = _config.Provider,
@@ -339,15 +339,17 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
         userMessage = _redaction.Redact(userMessage);
 
         _metrics?.IncrementRequests();
@@ -367,6 +369,7 @@ public sealed class AgentRuntime : IAgentRuntime
         if (resumeCheckpoint is null)
         {
             // Record user turn
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 Role = "user",
@@ -377,7 +380,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
             // Compaction or simple trim
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx.HarnessTurnId);
+                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx);
             else
                 TrimHistory(session);
         }
@@ -583,6 +586,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     if (continuationPrompt is not null)
                     {
                         messages.Add(new ChatMessage(ChatRole.System, continuationPrompt));
+                        turnCtx.RecordHarnessHistory();
                         session.History.Add(new ChatTurn
                         {
                             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -598,6 +602,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 }
                 // ── End Goal continuation check ──
 
+                turnCtx.RecordHarnessHistory();
                 session.History.Add(new ChatTurn
                 {
                     Role = "assistant",
@@ -619,6 +624,7 @@ public sealed class AgentRuntime : IAgentRuntime
             messages.Add(new ChatMessage(ChatRole.Assistant, toolCalls.Cast<AIContent>().ToList()));
             messages.Add(new ChatMessage(ChatRole.Tool, toolResults.Cast<AIContent>().ToList()));
 
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -676,15 +682,17 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
         userMessage = _redaction.Redact(userMessage);
 
         _metrics?.IncrementRequests();
@@ -713,6 +721,7 @@ public sealed class AgentRuntime : IAgentRuntime
             attribution.ResumeCheckpointId = resumeCheckpoint?.CheckpointId;
         if (resumeCheckpoint is null)
         {
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 Role = "user",
@@ -722,7 +731,7 @@ public sealed class AgentRuntime : IAgentRuntime
             });
 
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx.HarnessTurnId);
+                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx);
             else
                 TrimHistory(session);
         }
@@ -875,6 +884,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     if (continuationPrompt is not null)
                     {
                         messages.Add(new ChatMessage(ChatRole.System, continuationPrompt));
+                        turnCtx.RecordHarnessHistory();
                         session.History.Add(new ChatTurn
                         {
                             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -887,6 +897,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 }
                 // ── End Goal continuation check ──
 
+                turnCtx.RecordHarnessHistory();
                 session.History.Add(new ChatTurn
                 {
                     Role = "assistant",
@@ -914,6 +925,7 @@ public sealed class AgentRuntime : IAgentRuntime
             messages.Add(new ChatMessage(ChatRole.Assistant, toolCalls.Cast<AIContent>().ToList()));
             messages.Add(new ChatMessage(ChatRole.Tool, toolResults.Cast<AIContent>().ToList()));
 
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -1006,9 +1018,9 @@ public sealed class AgentRuntime : IAgentRuntime
     /// Keeps the most recent turns verbatim and replaces older ones with a summary.
     /// </summary>
     public Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId = null)
-        => CompactHistoryAsync(session, ct, correlationId, parentTurnId: null);
+        => CompactHistoryAsync(session, ct, correlationId, parentContext: null);
 
-    private async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId, string? parentTurnId)
+    private async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId, TurnContext? parentContext)
     {
         if (session.History.Count <= _compactionThreshold)
         {
@@ -1060,15 +1072,17 @@ public sealed class AgentRuntime : IAgentRuntime
             };
 
             var summaryOptions = new ChatOptions { MaxOutputTokens = 256, Temperature = 0.3f };
-            using var attribution = _harnessIdentity?.Begin(session, "compaction", parentTurnId);
+            using var attribution = _harnessIdentity?.Begin(session, "compaction", ct, parentContext);
             var compactionTurnCtx = new TurnContext
             {
+                HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
                 HarnessSnapshotId = attribution?.SnapshotId,
                 HarnessTurnId = attribution?.Id,
                 CorrelationId = ResolveCorrelationId(correlationId),
                 SessionId = session.Id,
                 ChannelId = session.ChannelId
             };
+            attribution?.AttachContext(compactionTurnCtx);
 
             var summarySw = Stopwatch.StartNew();
             var response = await CallLlmWithResilienceAsync(session, summaryMessages, summaryOptions, compactionTurnCtx, ct);
@@ -1082,6 +1096,7 @@ public sealed class AgentRuntime : IAgentRuntime
             {
                 _metrics?.IncrementMemoryCompactions();
                 session.History.RemoveRange(0, toSummarizeCount);
+                compactionTurnCtx.RecordHarnessHistory();
                 session.History.Insert(0, new ChatTurn
                 {
                     HarnessSnapshotId = compactionTurnCtx.HarnessSnapshotId,
@@ -1463,15 +1478,17 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
+        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = ResolveCorrelationId(null),
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
 
         var sessionInputs = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
         {

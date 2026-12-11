@@ -170,6 +170,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
             CorrelationId = executionContext.TurnContext.CorrelationId,
             HarnessSnapshotId = executionContext.TurnContext.HarnessSnapshotId,
             HarnessTurnId = executionContext.TurnContext.HarnessTurnId,
+            HarnessCallOrdinal = executionContext.TurnContext.NextHarnessUsageOrdinal(),
             SessionId = executionContext.Session.Id,
             ChannelId = executionContext.Session.ChannelId,
             ProviderId = providerId,

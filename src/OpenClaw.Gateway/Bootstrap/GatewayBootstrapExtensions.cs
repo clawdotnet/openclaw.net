@@ -187,6 +187,11 @@ internal static class GatewayBootstrapExtensions
     internal static IReadOnlyList<string> ValidateOptionalFeatureCompatibility(GatewayConfig config)
     {
         var errors = new List<string>();
+        if (config.Learning.HarnessEvidenceArchiveEnabled && !config.Learning.HarnessIdentityEnabled)
+        {
+            errors.Add("Learning.HarnessEvidenceArchiveEnabled requires Learning.HarnessIdentityEnabled=true.");
+        }
+
         if (ToolSandboxPolicy.IsOpenSandboxProviderConfigured(config) &&
             !OptionalFeatureSupport.OpenSandboxEnabled)
         {
