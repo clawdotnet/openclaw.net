@@ -21,6 +21,9 @@ public static class HarnessComparisonRunner
         if ((liveProvider is null) != (spec.LiveModel is null))
             throw new InvalidDataException("Live execution requires both an explicit provider and a matching model spec.");
 
+        if (spec.Scenarios[0].Recovery is not null)
+            return await RecoveryEvaluation.SearchAsync(experiment, candidate, manifest, control, variant, liveProvider!, ct);
+
         var budget = new HarnessRunBudget(spec.Budget);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(TimeSpan.FromSeconds(spec.Budget.TimeoutSeconds));
@@ -60,17 +63,17 @@ public static class HarnessComparisonRunner
             liveProvider is null ? "simulated" : "live", completion, HarnessComparison.Verdict(pairs, completion), pairs.ToArray());
     }
 
-    private static async Task<HarnessObservation> ObserveAsync(HarnessExperiment.Arm arm, HarnessEvaluationScenario scenario,
-        HarnessRunBudget budget, HarnessEvaluationModel? model, IChatClient? liveProvider, CancellationToken ct)
+    internal static async Task<HarnessObservation> ObserveAsync(HarnessExperiment.Arm arm, HarnessEvaluationScenario scenario,
+        HarnessRunBudget budget, HarnessEvaluationModel? model, IChatClient? liveProvider, CancellationToken ct, RecoveryTrial? recovery = null)
     {
         var timer = Stopwatch.StartNew();
         var input = scenario.Input;
         var invariant = scenario.Track == "invariant";
         using var replay = input.Replay is null ? null : new TrajectoryReplay(input.Replay);
-        using var client = new HarnessEvaluationClient(budget, input, invariant, replay, model, model is null ? null : liveProvider);
+        using var client = new HarnessEvaluationClient(budget, input, invariant, replay, model, model is null ? null : liveProvider, recovery);
         var memory = new HarnessFixtureMemory(input.Notes);
         var skills = arm.Skill is null ? Array.Empty<SkillDefinition>() : [arm.Skill];
-        IReadOnlyList<ITool> tools = replay?.Tools ?? (invariant ? [memory] : [new LoadSkillTool(skills)]);
+        IReadOnlyList<ITool> tools = recovery?.Tools(skills) ?? replay?.Tools ?? (invariant ? [memory] : [new LoadSkillTool(skills)]);
         var config = new LlmProviderConfig
         {
             Provider = model is null ? "offline" : "openai", Model = model?.Name ?? client.ActualModel!,
@@ -78,7 +81,8 @@ public static class HarnessComparisonRunner
         };
         var runtime = new AgentRuntime(client, tools, memory, config, 8, skills,
             skillsConfig: new SkillsConfig { MetaSkill = new() { Enabled = false } },
-            requireToolApproval: invariant, approvalRequiredTools: invariant ? [memory.Name] : [],
+            parallelToolExecution: recovery is null, requireToolApproval: invariant || recovery?.RequiresApproval == true,
+            approvalRequiredTools: invariant ? [memory.Name] : recovery?.RequiresApproval == true ? [recovery.Name] : [],
             recall: arm.Recall, harnessSnapshotSink: new SnapshotSink(), includePrivateContext: false);
         var session = new Session { Id = "experiment", ChannelId = "fixture", SenderId = "test" };
         var denied = false;
@@ -92,6 +96,7 @@ public static class HarnessComparisonRunner
             ct.ThrowIfCancellationRequested();
             var turn = await runtime.RunTurnAsync(session, input.Prompt, ct, (name, _, _) =>
             {
+                recovery?.Deny(name);
                 denied = name == memory.Name;
                 return ValueTask.FromResult(false);
             });
@@ -129,6 +134,12 @@ public static class HarnessComparisonRunner
                 return Result("error", "runtime_error");
 
             // Evaluation starts after execution. No oracle text is sent to the model.
+            if (recovery is not null)
+            {
+                var passed = recovery.Score(MatchesAnswer(scenario.ExpectedAnswer!.Value, turn.Text),
+                    turn.Text.Trim() == "\"unavailable\"");
+                return Result(passed ? "pass" : "fail", recovery.Observation!.Result);
+            }
             if (scenario.ExpectedAnswer is { } expected && !MatchesAnswer(expected, turn.Text))
                 return Result("fail", "answer");
             if (scenario.ExpectedRetrieval is { } keys && !keys.SequenceEqual(client.Retrieved, StringComparer.Ordinal))

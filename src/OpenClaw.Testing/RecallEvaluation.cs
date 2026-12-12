@@ -6,6 +6,7 @@ using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
 using OpenClaw.Recall;
+using static OpenClaw.Testing.PrivateEvaluationStore;
 
 namespace OpenClaw.Testing;
 
@@ -28,9 +29,6 @@ public partial class RecallJson : JsonSerializerContext;
 /// <summary>Operator-only offline experiment. Never return holdout rows to the worker or the proposal store.</summary>
 public static class RecallEvaluation
 {
-    private const int MaxArtifactBytes = 4 * 1024 * 1024;
-    private const UnixFileMode Private = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
-
     public static async Task<RecallCertificate> RunAsync(string phase, HarnessExperiment experiment,
         string slice, string distribution, ECDsa key, CancellationToken ct)
     {
@@ -178,41 +176,6 @@ public static class RecallEvaluation
     }
 
     private static string Outcome(RecallMeasurement value) => value.Passed ? "pass" : "fail";
-
-    private static void Reserve(string directory, string root, HarnessEvaluationSpec holdout, string digest)
-    {
-        var consumed = PrivateDirectory(root, "consumed");
-        WriteNew(Path.Join(directory, "attempt-1"), digest);
-        foreach (var task in holdout.Scenarios.OrderBy(RecallProtocol.TaskKey, StringComparer.Ordinal))
-            WriteNew(Path.Join(consumed, RecallProtocol.TaskKey(task)), digest);
-    }
-
-    private static string PrivateDirectory(string parent, string name)
-    {
-        if (OperatingSystem.IsWindows())
-            throw new PlatformNotSupportedException();
-        var directory = Directory.CreateDirectory(Path.Join(parent, name), Private);
-        if (directory.LinkTarget is not null || (directory.UnixFileMode & ~Private) != 0)
-            throw new InvalidDataException("Evaluator state must be a private directory.");
-        return directory.FullName;
-    }
-
-    private static void WriteNew(string path, string content)
-    {
-        using var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-        stream.Write(Encoding.UTF8.GetBytes(content));
-        stream.Flush(flushToDisk: true);
-    }
-
-    private static byte[] Read(string path)
-    {
-        using var stream = File.OpenRead(path);
-        if (stream.Length > MaxArtifactBytes)
-            throw new InvalidDataException("Oversized evaluator artifact.");
-        var bytes = new byte[stream.Length];
-        stream.ReadExactly(bytes);
-        return bytes;
-    }
 
     private static byte[] Hash(RecallReport report) => SHA256.HashData(Encoding.UTF8.GetBytes(
         "openclaw-recall-evaluation/v1\n" + HarnessCanonicalJson.Canonicalize(JsonSerializer.Serialize(report, RecallJson.Default.RecallReport))));

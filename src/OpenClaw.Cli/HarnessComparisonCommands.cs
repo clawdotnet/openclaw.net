@@ -24,10 +24,13 @@ internal static class HarnessComparisonCommands
         try
         {
             var recall = command.StartsWith("recall-", StringComparison.Ordinal);
+            var recovery = command == "recovery-accept";
             var parsed = CliArgs.Parse(args);
             if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key =>
                 key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
-                (recall ? key is not ("--slice" or "--worker") : key is not ("--mode" or "--output"))))
+                (recall ? key is not ("--slice" or "--worker") :
+                    recovery ? key is not ("--mode" or "--output" or "--slice" or "--search-report") :
+                    key is not ("--mode" or "--output"))))
                 throw new InvalidDataException("Unknown or duplicate comparison option.");
             var json = HarnessExperimentJsonContext.Default;
             var spec = Read(parsed.GetOption("--spec"), json.HarnessEvaluationSpec);
@@ -46,6 +49,11 @@ internal static class HarnessComparisonCommands
                 return await RecallAsync(command["recall-".Length..], parsed, new(baseline, proposal, spec), output, error);
 
             var mode = parsed.GetOption("--mode") ?? "simulated";
+            if (recovery && (mode != "live" || spec.LiveModel is null))
+            {
+                error.WriteLine("Recovery acceptance requires explicit --mode live and a pinned model.");
+                return 2;
+            }
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
                 throw new InvalidDataException("A live model spec requires explicit --mode live and vice versa.");
 
@@ -58,18 +66,36 @@ internal static class HarnessComparisonCommands
                 stop.Cancel();
             }
 
-            HarnessComparisonReport report;
+            var experiment = new HarnessExperiment(baseline, proposal, spec);
+            HarnessComparisonEnvelope envelope;
+            if (recovery && (signer is null || provider is null || parsed.GetOption("--slice") is null ||
+                parsed.GetOption("--output") is { } existing && File.Exists(existing)))
+                throw new InvalidDataException("Recovery acceptance needs --mode live, --signing-key, --slice and a new output path.");
             Console.CancelKeyPress += Cancel;
             try
             {
-                report = await HarnessComparisonRunner.RunAsync(new(baseline, proposal, spec), provider, stop.Token);
+                if (recovery)
+                {
+                    var search = Read(parsed.GetOption("--search-report"), StrictJson.HarnessComparisonEnvelope);
+                    var accepted = await RecoveryEvaluation.AcceptAsync(experiment, search, parsed.GetOption("--slice")!,
+                        signer!, provider!, stop.Token);
+                    if (accepted is null)
+                    {
+                        error.WriteLine("Recovery holdout declined. No application evidence issued.");
+                        return 1;
+                    }
+                    envelope = accepted;
+                }
+                else
+                    envelope = HarnessComparison.Seal(await HarnessComparisonRunner.RunAsync(experiment, provider, stop.Token), signer);
             }
             finally
             {
                 Console.CancelKeyPress -= Cancel;
             }
 
-            var payload = JsonSerializer.Serialize(HarnessComparison.Seal(report, signer), CoreJsonContext.Default.HarnessComparisonEnvelope);
+            var report = envelope.Report;
+            var payload = JsonSerializer.Serialize(envelope, CoreJsonContext.Default.HarnessComparisonEnvelope);
             if (parsed.GetOption("--output") is { } destination)
             {
                 await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -81,9 +107,14 @@ internal static class HarnessComparisonCommands
 
             return report.Completion == "complete" && report.Verdict is "improved" or "no_demonstrated_improvement" ? 0 : 1;
         }
+        catch (OperationCanceledException)
+        {
+            error.WriteLine("Comparison cancelled or timed out. No evidence issued.");
+            return 1;
+        }
         catch (InvalidDataException ex)
         {
-            error.WriteLine(ex.Message);
+            error.WriteLine(command == "recovery-accept" ? "Recovery acceptance failed. Check the search, private slice and evaluator inputs." : ex.Message);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException or
             CryptographicException or InvalidOperationException or FormatException)
