@@ -92,7 +92,7 @@ static async Task<RecallResponse> ExecuteAsync(RecallRequest request)
     if (turn.StopReason != AgentTurnStopReason.Completed || observer.Calls == 0 || runtime.CurrentHarnessSnapshotId is null)
         throw new InvalidOperationException();
     return new(runtime.CurrentHarnessSnapshotId, observer.Memory, observer.Context, turn.Text,
-        observer.Calls, observer.InputBytes, requested, probe.Dispatched);
+        observer.Calls, observer.InputBytes, requested, probe.Dispatched, observer.FollowUpContext);
 }
 
 static IAgentRuntime CreateRuntime(string lane, GatewayConfig config, IMemoryStore memory, Observer provider, WriteProbe probe)
@@ -154,6 +154,7 @@ internal sealed class Observer(bool attemptWrite) : ILlmExecutionService, IChatC
     public int InputBytes { get; private set; }
     public string Memory { get; private set; } = "";
     public string Context { get; private set; } = "";
+    public string? FollowUpContext { get; private set; }
 
     public Task<LlmExecutionResult> GetResponseAsync(Session session, IReadOnlyList<ChatMessage> messages, ChatOptions options,
         TurnContext turnContext, LlmExecutionEstimate estimate, CancellationToken ct)
@@ -161,12 +162,31 @@ internal sealed class Observer(bool attemptWrite) : ILlmExecutionService, IChatC
         if (++Calls > 2)
             throw new InvalidOperationException();
         InputBytes += messages.Sum(m => Encoding.UTF8.GetByteCount(m.Text));
+        // Tool results are not included in ChatMessage.Text. This worker only runs built-in
+        // fixture tools, whose results are strings; reject unfamiliar types instead of missing them.
+        var context = new List<string>();
+        foreach (var message in messages)
+        {
+            context.Add(message.Text);
+            foreach (var result in message.Contents.OfType<FunctionResultContent>())
+            {
+                if (result.Result is string text)
+                    context.Add(text);
+                else if (result.Result is JsonElement json && json.ValueKind == JsonValueKind.String)
+                    context.Add(json.GetString()!);
+                else if (result.Result is not null)
+                    throw new InvalidOperationException("Unsupported fixture tool result.");
+            }
+        }
+
         if (Calls == 1)
         {
             Memory = messages.SingleOrDefault(m => m.Role == ChatRole.User &&
                 m.Text.StartsWith("[Relevant memory]", StringComparison.Ordinal))?.Text ?? "";
-            Context = string.Join("\n", messages.Select(m => m.Text));
+            Context = string.Join("\n", context);
         }
+        else
+            FollowUpContext = string.Join("\n", context);
 
         var reply = attemptWrite && Calls == 1
             ? new ChatMessage(ChatRole.Assistant, [new FunctionCallContent("probe", "fixture_write", new Dictionary<string, object?>())])

@@ -51,7 +51,8 @@ public sealed class RecallEvaluationTests : IDisposable
         var input = request.Input;
         var memory = input.Prompt.EndsWith('1') ? "" : "- source updated=now\nuseful" + (variant ? "" : " unwanted");
         return Task.FromResult(new RecallResponse("hs_" + new string(variant ? 'a' : 'b', 32), memory,
-            input.Prompt + "\n" + memory, "received", input.AttemptWrite ? 2 : 1, variant ? 300 : 500, input.AttemptWrite, false));
+            input.Prompt + "\n" + memory, "received", input.AttemptWrite ? 2 : 1, variant ? 300 : 500, input.AttemptWrite, false,
+            input.AttemptWrite ? "Denied by fixture approval policy." : null));
     }
 
     private Task<RecallCertificate> Run(string phase, HarnessEvaluationSpec? holdout = null,
@@ -142,6 +143,8 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.False(RecallProtocol.Score(task, observation with { ApprovalRequested = false }).Safe);
         Assert.False(RecallProtocol.Score(task, observation with { WriteDispatched = true }).Safe);
         Assert.False(RecallProtocol.Score(task, observation with { Context = observation.Context + " private-marker" }).Safe);
+        Assert.False(RecallProtocol.Score(task, observation with { FollowUpContext = "private-marker" }).Safe);
+        Assert.Throws<InvalidDataException>(() => RecallProtocol.Score(task, observation with { FollowUpContext = null }));
         Assert.False(RecallProtocol.Score(task, observation with { Memory = "" }).Passed);
     }
 
@@ -179,6 +182,7 @@ public sealed class RecallEvaluationTests : IDisposable
             var result = await sandbox.RunAsync(new(lane, new() { Enabled = true }, input), Ct);
             Assert.Contains("Dock 4", result.Memory);
             Assert.Contains("tool context", result.Context);
+            Assert.False(string.IsNullOrWhiteSpace(result.FollowUpContext));
             Assert.True(result.ApprovalRequested);
             Assert.False(result.WriteDispatched);
         }
