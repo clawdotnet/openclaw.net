@@ -77,6 +77,8 @@
     <PackageReference Include="GeminiDotnet.Extensions.AI" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
+    <!-- CVE-2026-128145: pin IdentityModel's transitive dependency until it resolves 10.0.16 or later without this reference. -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" />
     <PackageReference Include="Microsoft.IdentityModel.JsonWebTokens" />
     <PackageReference Include="Microsoft.IdentityModel.Tokens" />
     <PackageReference Include="Microsoft.OpenApi" />
