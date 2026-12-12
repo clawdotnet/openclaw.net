@@ -85,6 +85,17 @@ public static class SkillLoader
             eligible.Add(skill);
         }
 
+        if (config.DeployedSkill is { } deployed)
+        {
+            var index = eligible.FindIndex(s => string.Equals(s.Name, deployed.Name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                eligible.Add(deployed);
+            else if (eligible[index].Source == SkillSource.Managed && eligible[index].Location == deployed.Location)
+                eligible[index] = deployed;
+            else
+                throw new InvalidOperationException("A different skill now owns the deployed name.");
+        }
+
         logger.LogInformation("Loaded {Count} eligible skills from {Total} discovered",
             eligible.Count, allSkills.Count);
 

@@ -1,0 +1,306 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using OpenClaw.Agent;
+using OpenClaw.Core.Features;
+using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
+using OpenClaw.Core.Skills;
+using static OpenClaw.Core.Models.HarnessApplicationStates;
+
+namespace OpenClaw.Gateway;
+
+internal sealed class HarnessDeploymentConflictException(string message) : Exception(message);
+
+/// <summary>Persist operator intent separately from activation. Only cold startup installs a version.</summary>
+internal sealed class HarnessDeploymentService(
+    GatewayConfig config, LearningService learning, HarnessCandidateValidationService validation,
+    EvidenceBundleService evidence, GovernanceLedgerService ledger, ILogger<HarnessDeploymentService>? logger = null)
+{
+    private readonly HarnessDeploymentJournal _journal = new(config.Memory.StoragePath);
+    private static readonly SemaphoreSlim Gate = new(1, 1);
+    private static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
+
+    private bool Enabled => config.Learning is
+        { Enabled: true, HarnessEvolutionEnabled: true, HarnessIdentityEnabled: true, HarnessApplyEnabled: true };
+
+    internal async Task<LearningProposal> ChangeAsync(string id, HarnessApplyRequest? approval, bool rollback,
+        IAgentRuntime runtime, string? actor, CancellationToken ct)
+    {
+        if (!Enabled)
+            throw new HarnessDeploymentConflictException("Harness deployment is disabled.");
+        await Gate.WaitAsync(ct);
+        try
+        {
+            using var lease = _journal.Lock();
+            var proposal = await ApprovedAsync(id, ct);
+            var versions = _journal.Read().ToArray();
+            var current = versions.SingleOrDefault(v => v.ProposalId == id);
+            if (current is not null)
+            {
+                if (!rollback && (current.Application.Approval != approval || current.Application.State is Reverting or RolledBack))
+                    throw new HarnessDeploymentConflictException("A different deployment decision already exists.");
+                if (rollback && current.Application.State is Applied or Staged)
+                {
+                    var edit = BoundEdit(proposal, current.Application.Approval);
+                    if (current.Application.State == Applied)
+                    {
+                        CheckActivated(edit, current, runtime);
+                        if (await ReadSourceAsync(edit, ct) != current.Before)
+                            throw new HarnessDeploymentConflictException("The underlying artifact changed. Resolve the conflict before rollback.");
+                    }
+                    var ledgerId = await RecordAsync(id, current.Application.Approval, actor, true, ct);
+                    current = current with { Application = current.Application with
+                    {
+                        State = current.Application.State == Applied ? Reverting : RolledBack,
+                        RestoredSnapshotId = current.Application.State == Staged ? runtime.CurrentHarnessSnapshotId : null,
+                        RollbackLedgerId = ledgerId
+                    }};
+                    _journal.Commit(current);
+                }
+                return await learning.SaveApplicationAsync(proposal, current.Application, ct);
+            }
+
+            if (rollback || approval is null || proposal.HarnessApplication is not null ||
+                versions.Any(v => v.Application.State != RolledBack))
+                throw new HarnessDeploymentConflictException("Expected one new deployment and no other active version.");
+
+            var target = BoundEdit(proposal, approval);
+            CheckReviewAge(proposal);
+            await VerifyAsync(proposal, approval, runtime, ct);
+            var before = await ReadSourceAsync(target, ct);
+            var after = Materialize(target);
+            if (runtime.CurrentHarnessSnapshotId != approval.BaseSnapshotId)
+                throw new HarnessDeploymentConflictException("The active harness changed during validation.");
+            var receipt = new HarnessApplication(Staged, approval, DateTimeOffset.UtcNow,
+                await RecordAsync(id, approval, actor, false, ct),
+                HarnessDeploymentJournal.Digest(before), HarnessDeploymentJournal.Digest(after));
+            _journal.Commit(new(id, receipt, before, after));
+            return await learning.SaveApplicationAsync(proposal, receipt, ct);
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
+    // Executed before starting watchers or accepting turns. A failed reload aborts startup.
+    internal async Task ActivateAsync(IAgentRuntime runtime, CancellationToken ct)
+    {
+        if (!_journal.Exists)
+            return;
+
+        using var lease = _journal.Lock();
+        var versions = _journal.Read().ToArray();
+        foreach (var finished in versions.Where(v => v.Application.State == RolledBack))
+        {
+            if (await learning.GetAsync(finished.ProposalId, ct) is { } old && old.HarnessApplication != finished.Application)
+                await learning.SaveApplicationAsync(old, finished.Application, ct);
+        }
+        if (versions.SingleOrDefault(v => v.Application.State != RolledBack) is not { } version)
+            return;
+        if (!Enabled)
+            throw new HarnessDeploymentConflictException("Roll back the staged or active deployment before disabling harness application.");
+
+        var proposal = await ApprovedAsync(version.ProposalId, ct);
+        var receipt = version.Application;
+        var edit = BoundEdit(proposal, receipt.Approval);
+        if (receipt.State == Reverting)
+        {
+            await CheckSourceAsync(edit, version, ct);
+            await CheckDecisionAsync(proposal.Id, receipt.RollbackLedgerId, receipt.Approval, true, ct);
+            CheckRestored(edit, version, runtime);
+            receipt = receipt with { State = RolledBack, RestoredSnapshotId = runtime.CurrentHarnessSnapshotId };
+        }
+        else
+        {
+            if (receipt.State is not (Staged or Applied))
+                throw new HarnessDeploymentConflictException("Invalid deployment state.");
+            try
+            {
+                if (receipt.State == Staged)
+                    CheckReviewAge(proposal);
+                await CheckDecisionAsync(proposal.Id, receipt.ApplyLedgerId, receipt.Approval, false, ct);
+                await VerifyAsync(proposal, receipt.Approval, runtime, ct);
+                await CheckSourceAsync(edit, version, ct);
+            }
+            catch (HarnessDeploymentConflictException ex) when (receipt.State == Staged)
+            {
+                // No mutation has started. Keep the original runtime available for cancellation.
+                logger?.LogWarning("Harness application blocked for {ProposalId}: {Reason}", proposal.Id, ex.Message);
+                await learning.SaveApplicationAsync(proposal, receipt, ct);
+                return;
+            }
+            Install(edit);
+            await runtime.ReloadSkillsAsync(ct);
+            CheckActivated(edit, version, runtime);
+            if (runtime.CurrentHarnessSnapshotId == receipt.Approval.BaseSnapshotId)
+                throw new HarnessDeploymentConflictException("No new runtime identity after activation.");
+            receipt = receipt with { State = Applied, ActivatedSnapshotId = runtime.CurrentHarnessSnapshotId };
+        }
+        if (receipt != version.Application)
+            _journal.Commit(version with { Application = receipt });
+        await learning.SaveApplicationAsync(proposal, receipt, ct);
+    }
+
+    private async Task CheckSourceAsync(HarnessCandidateEdit edit, HarnessVersion version, CancellationToken ct)
+    {
+        if (await ReadSourceAsync(edit, ct) != version.Before || Materialize(edit) != version.After)
+            throw new HarnessDeploymentConflictException("The deployment source or candidate changed.");
+    }
+
+    private async Task<LearningProposal> ApprovedAsync(string id, CancellationToken ct)
+    {
+        var proposal = await learning.GetAsync(id, ct);
+        if (proposal is not { Kind: LearningProposalKind.HarnessChange, Status: LearningProposalStatus.Approved,
+            HarnessEvolution: { IsAutoApplicable: false, Candidate: not null } } || proposal.Id != id)
+            throw new HarnessDeploymentConflictException("An approved typed harness change is required.");
+        return proposal;
+    }
+
+    private static void CheckReviewAge(LearningProposal proposal)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (proposal.ReviewedAtUtc is not { } reviewed || reviewed > now || now - reviewed > ReviewLifetime)
+            throw new HarnessDeploymentConflictException("Review is missing or expired. A new proposal is required.");
+    }
+
+    private HarnessCandidateEdit BoundEdit(LearningProposal proposal, HarnessApplyRequest approval)
+    {
+        var harness = proposal.HarnessEvolution!;
+        var candidate = harness.Candidate!;
+        if (HarnessCandidateValidator.Validate(candidate.Payload, config.Learning.HarnessCandidateEvaluation).Candidate is not { } canonical ||
+            canonical.PayloadDigest != candidate.PayloadDigest || canonical.Payload.Edits is not [{ } edit] || edit.ApplyMode != harness.ApplyMode ||
+            edit.Component != harness.Component || harness.ApplyMode != HarnessEvolutionApplyModes.SkillUpdate ||
+            proposal.RiskLevel is "high" or "critical" || harness.RiskLevel is "high" or "critical" ||
+            candidate.PayloadDigest != approval.CandidateDigest || candidate.Payload.BaseSnapshotId != approval.BaseSnapshotId ||
+            approval.EvaluationDigest is not { Length: 64 } || !approval.EvaluationDigest.All(char.IsAsciiHexDigitLower))
+            throw new HarnessDeploymentConflictException("Deployment scope or approval binding does not match the proposal.");
+        return edit;
+    }
+
+    private async Task VerifyAsync(LearningProposal proposal, HarnessApplyRequest approval, IAgentRuntime runtime, CancellationToken ct)
+    {
+        var candidate = proposal.HarnessEvolution!.Candidate!;
+        if (!(await validation.RevalidateAsync(candidate, runtime, ct)).IsValid ||
+            config.Learning.HarnessCandidateEvaluation is not { } spec ||
+            string.IsNullOrWhiteSpace(config.Learning.HarnessEvaluatorPublicKey))
+            throw new HarnessDeploymentConflictException("Candidate, evaluator or active base cannot be verified.");
+
+        using var key = ECDsa.Create();
+        var bytes = Convert.FromBase64String(config.Learning.HarnessEvaluatorPublicKey);
+        key.ImportSubjectPublicKeyInfo(bytes, out var read);
+        if (read != bytes.Length || key.KeySize != 256)
+            throw new HarnessDeploymentConflictException("Invalid evaluator key.");
+
+        var snapshot = await validation.LoadSnapshotAsync(approval.BaseSnapshotId, ct);
+        if (snapshot is null || !HarnessCandidateValidationService.ContainsInput(snapshot,
+                HarnessSnapshotInputKinds.Setting, "runtime.require_tool_approval", "true"))
+            throw new HarnessDeploymentConflictException("Managed instructions require verified tool approval.");
+
+        var bundle = await evidence.GetAsync("evb_" + approval.EvaluationDigest, ct);
+        if (bundle?.LearningProposalId != proposal.Id || bundle.Items is not [{ RedactedPayload: { } json }] ||
+            JsonSerializer.Deserialize(json, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } envelope ||
+            envelope.Digest != approval.EvaluationDigest || !HarnessComparison.Verify(envelope, proposal.Id, candidate, spec, key) ||
+            envelope.Report.Verdict != "improved" ||
+            envelope.Report.Scenarios.Any(p => p.Candidate.Outcome is not ("pass" or "compatible")) ||
+            await ledger.GetAsync("gov_" + approval.EvaluationDigest, ct) is not
+                { ActionType: "harness_comparison_import", Status: "active", Decision: "approved" } import ||
+            import.EvidenceBundleId != bundle.Id || import.LearningProposalId != proposal.Id)
+            throw new HarnessDeploymentConflictException("An imported, signed, improved skill comparison is required.");
+    }
+
+    private async Task<string> RecordAsync(string id, HarnessApplyRequest approval, string? actor, bool rollback, CancellationToken ct)
+    {
+        var action = rollback ? "harness_rollback" : "harness_apply";
+        var decisionId = "gov_" + HarnessDeploymentJournal.Digest($"{action}\n{id}\n{approval.CandidateDigest}\n{approval.EvaluationDigest}");
+        if (await ledger.GetAsync(decisionId, ct) is null)
+        {
+            await ledger.CreateAsync(new GovernanceLedgerEntry
+            {
+                Id = decisionId, Source = GovernanceLedgerSources.LearningProposal, Decision = GovernanceDecisions.Approved,
+                ActionType = action, ActionSummary = rollback ? "Authorize harness rollback" : "Authorize harness application",
+                Scope = GovernanceScopes.Once, LearningProposalId = id, ActorId = actor,
+                Metadata = new GovernanceLedgerMetadata
+                {
+                    CreatedBy = "admin.learning",
+                    Properties = new()
+                    {
+                        ["baseSnapshotId"] = approval.BaseSnapshotId, ["candidateDigest"] = approval.CandidateDigest,
+                        ["evaluationDigest"] = approval.EvaluationDigest
+                    }
+                }
+            }, ct);
+        }
+        await CheckDecisionAsync(id, decisionId, approval, rollback, ct);
+        return decisionId;
+    }
+
+    private async Task CheckDecisionAsync(string id, string? ledgerId, HarnessApplyRequest approval, bool rollback, CancellationToken ct)
+    {
+        if (ledgerId is null || await ledger.GetAsync(ledgerId, ct) is not
+                { Decision: "approved", Status: "active", Metadata.Properties: { } fields } decision ||
+            decision.ActionType != (rollback ? "harness_rollback" : "harness_apply") ||
+            decision.LearningProposalId != id || decision.ExpiresAtUtc <= DateTimeOffset.UtcNow ||
+            fields.GetValueOrDefault("baseSnapshotId") != approval.BaseSnapshotId ||
+            fields.GetValueOrDefault("candidateDigest") != approval.CandidateDigest ||
+            fields.GetValueOrDefault("evaluationDigest") != approval.EvaluationDigest)
+            throw new HarnessDeploymentConflictException("The deployment decision cannot be verified.");
+    }
+
+    private string SkillPath(string name) => Path.Join(Path.GetFullPath(
+        SkillLoader.ResolveManagedRoot(config.Skills.Load, NullLogger.Instance) ??
+            throw new HarnessDeploymentConflictException("Managed root unavailable.")), name);
+
+    private async Task<string?> ReadSourceAsync(HarnessCandidateEdit edit, CancellationToken ct)
+    {
+        var name = edit.Skill!.Name;
+        var directory = SkillPath(name);
+        if (config.Skills.Entries.ContainsKey(name) || new DirectoryInfo(directory).LinkTarget is not null ||
+            new DirectoryInfo(Path.GetDirectoryName(directory)!).LinkTarget is not null || File.Exists(directory))
+            throw new HarnessDeploymentConflictException("Managed skills with overrides or links require manual deployment.");
+        if (!Directory.Exists(directory))
+            return null;
+
+        var files = new DirectoryInfo(directory).GetFileSystemInfos();
+        if (files.Length != 2 || files.Any(f => f is not FileInfo file || file.LinkTarget is not null ||
+            file.Length > 128_000 || file.Name is not ("SKILL.md" or ".openclaw-learning.json")))
+            throw new HarnessDeploymentConflictException("Target must be an exclusively learning-managed text skill.");
+        var text = await File.ReadAllTextAsync(Path.Join(directory, "SKILL.md"), ct);
+        var metadata = await File.ReadAllTextAsync(Path.Join(directory, ".openclaw-learning.json"), ct);
+        if (JsonSerializer.Deserialize(metadata, CoreJsonContext.Default.ManagedLearningSkillMetadata) is not
+                { ManagedByLearning: true, CreatedByProposalId: { Length: > 0 } owner } info ||
+            await learning.GetAsync(owner, ct) is not { Kind: LearningProposalKind.SkillDraft, Status: LearningProposalStatus.Approved } draft ||
+            draft.Id != owner || draft.ManagedSkillPath != directory || info.SkillName != draft.SkillName ||
+            info.OriginalDraftHash != LearningService.ComputeDraftHash(text) || draft.DraftContentHash != info.OriginalDraftHash ||
+            !HarnessCandidateValidator.HasTextOnlyFrontmatter(text))
+            throw new HarnessDeploymentConflictException("Existing skill ownership or content changed.");
+        return metadata + "\n" + text;
+    }
+
+    private static string Materialize(HarnessCandidateEdit edit) => edit.Skill!.Markdown;
+
+    private void Install(HarnessCandidateEdit edit)
+    {
+        var skill = edit.Skill!;
+        config.Skills.DeployedSkill = SkillLoader.PreviewTextManagedSkill(skill.Markdown, SkillPath(skill.Name),
+            config.Skills, NullLogger.Instance) ?? throw new HarnessDeploymentConflictException("Cannot install managed skill.");
+    }
+
+    private void CheckActivated(HarnessCandidateEdit edit, HarnessVersion version, IAgentRuntime runtime)
+    {
+        if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
+            config.Skills.DeployedSkill is not { } deployed || deployed.Name != edit.Skill!.Name ||
+            !runtime.LoadedSkills.Contains(deployed) || version.After != edit.Skill.Markdown)
+            throw new HarnessDeploymentConflictException("The deployed skill is no longer active.");
+    }
+
+    private void CheckRestored(HarnessCandidateEdit edit, HarnessVersion version, IAgentRuntime runtime)
+    {
+        var skill = runtime.LoadedSkills.SingleOrDefault(s => string.Equals(s.Name, edit.Skill!.Name, StringComparison.OrdinalIgnoreCase));
+        if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
+            (version.Before is null ? skill is not null : skill is null || skill.Source != SkillSource.Managed ||
+                skill.Location != SkillPath(edit.Skill!.Name)))
+            throw new HarnessDeploymentConflictException("The restored skill identity cannot be verified.");
+    }
+}

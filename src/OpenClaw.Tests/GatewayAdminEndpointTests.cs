@@ -3853,6 +3853,33 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Theory]
+    [InlineData("apply")]
+    [InlineData("rollback")]
+    public async Task HarnessDeployment_WhenUsingBrowserSession_ShouldRequireAuthCsrfAndOptIn(string operation)
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);
+        var (cookie, csrfToken) = await LoginAsync(harness.Client, harness.AuthToken);
+        var store = new FileFeatureStore(harness.StoragePath);
+        await store.SaveProposalAsync(new LearningProposal
+        {
+            Id = "lp_deploy", Kind = LearningProposalKind.HarnessChange, Status = LearningProposalStatus.Approved
+        }, TestContext.Current.CancellationToken);
+        var path = $"/admin/learning/proposals/lp_deploy/{operation}";
+        using var anonymous = await harness.Client.PostAsync(path, JsonContent("{}"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, anonymous.StatusCode);
+        using var missing = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent("{}") };
+        missing.Headers.Add("Cookie", cookie);
+        using var forbidden = await harness.Client.SendAsync(missing, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Unauthorized, forbidden.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent("{}") };
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(BrowserSessionAuthService.CsrfHeaderName, csrfToken);
+        using var disabled = await harness.Client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, disabled.StatusCode);
+        Assert.Contains("disabled", await disabled.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
+    }
+
     [Fact]
     public async Task LearningProposalHarnessChange_AdminCreateFilterApproveRejectAndGovernanceLink()
     {

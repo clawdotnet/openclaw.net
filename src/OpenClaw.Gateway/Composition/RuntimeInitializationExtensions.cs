@@ -194,6 +194,15 @@ internal static partial class RuntimeInitializationExtensions
             services.ToolSandbox,
             interceptors);
         runtimeForLoadSkill = agentRuntime;
+        if (app.Services.GetService<HarnessDeploymentService>() is { } deployment)
+        {
+            await deployment.ActivateAsync(agentRuntime, app.Lifetime.ApplicationStopping);
+            if (config.Skills.DeployedSkill is not null)
+            {
+                skills = [.. agentRuntime.LoadedSkills];
+                artifactRuntime.ReplaceSkills(skills);
+            }
+        }
         if (agentRuntime is AgentRuntime concreteRuntime)
         {
             services.CommandProcessor.SetCompactCallback(async (session, ct) =>
