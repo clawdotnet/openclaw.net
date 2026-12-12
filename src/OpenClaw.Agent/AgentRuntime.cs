@@ -51,6 +51,7 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly bool _enableCompaction;
     private readonly int _compactionThreshold;
     private readonly int _compactionKeepRecent;
+    private readonly bool _includePrivateContext;
     private readonly bool _requireToolApproval;
     private readonly HashSet<string> _approvalRequiredTools;
     private readonly IReadOnlyList<IToolHook> _hooks;
@@ -129,7 +130,8 @@ public sealed class AgentRuntime : IAgentRuntime
         IGoalService? goalService = null,
         IReadOnlyList<IToolResultInterceptor>? interceptors = null,
         CapabilitySlotExecutor? capabilitySlotExecutor = null,
-        IHarnessSnapshotSink? harnessSnapshotSink = null)
+        IHarnessSnapshotSink? harnessSnapshotSink = null,
+        bool includePrivateContext = true)
     {
         _logger = logger;
         _capabilitySlotExecutor = capabilitySlotExecutor;
@@ -142,6 +144,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _enableCompaction = enableCompaction;
         _compactionThreshold = Math.Max(4, compactionThreshold);
         _compactionKeepRecent = Math.Max(2, compactionKeepRecent);
+        _includePrivateContext = includePrivateContext;
         _requireToolApproval = requireToolApproval;
         _approvalRequiredTools = NormalizeApprovalRequiredTools(approvalRequiredTools);
         _hooks = hooks ?? [];
@@ -201,7 +204,7 @@ public sealed class AgentRuntime : IAgentRuntime
             appendContractSnapshot, logger);
         _modelExecutor = new AgentModelExecutor(chatClient, config, _circuitBreaker, llmExecutionService, _accounting, logger);
         _contextAssembler = new AgentPromptContextAssembler(memory, requireToolApproval, recall, profileStore,
-            profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix);
+            profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix, includePrivateContext);
         if (harnessSnapshotSink is { } snapshotSink)
         {
             _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger);
@@ -1146,7 +1149,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 {
                     var effectiveSkills = ResolveSkillsForTurn(_loadedSkills, userMessage, out blockedRoutes, out var projectionPatches);
                     var skillSection = SkillPromptBuilder.BuildIndex(effectiveSkills, _skillsConfig?.InstructionPrompt);
-                    var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+                    var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
                     systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
 
                     if (!string.IsNullOrWhiteSpace(projectionPatches))
@@ -3867,7 +3870,7 @@ public sealed class AgentRuntime : IAgentRuntime
             // The full SKILL.md body for any single skill is fetched on demand via the
             // `load_skill` tool, which reads from LoadedSkills (this same snapshot).
             var skillSection = SkillPromptBuilder.BuildIndex(promptVisibleSkills, _skillsConfig?.InstructionPrompt);
-            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
             _skillPromptLength = skillSection.Length;
             _systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
             if (_harnessIdentity is not null)

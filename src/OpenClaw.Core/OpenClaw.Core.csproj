@@ -8,6 +8,7 @@
     <PackageTags>openclaw;ai;agent;dotnet;llm</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="OpenClaw.Testing" />
     <InternalsVisibleTo Include="OpenClaw.Tests" />
     <InternalsVisibleTo Include="OpenClaw.Gateway" />
   </ItemGroup>

@@ -1276,6 +1276,8 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(ManagedLearningSkillMetadata))]
 [JsonSerializable(typeof(HarnessEvolutionProposal))]
 [JsonSerializable(typeof(HarnessEvolutionProposalCreateRequest))]
+[JsonSerializable(typeof(HarnessComparisonReport))]
+[JsonSerializable(typeof(HarnessComparisonEnvelope))]
 [JsonSerializable(typeof(HarnessCandidateRequest))]
 [JsonSerializable(typeof(HarnessCandidateEvaluationSpec))]
 [JsonSerializable(typeof(HarnessCandidateValidationResult))]
