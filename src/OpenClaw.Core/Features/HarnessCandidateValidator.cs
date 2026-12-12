@@ -186,8 +186,7 @@ public static class HarnessCandidateValidator
             normalized.Contains("<img", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string NormalizeMarkdown(string value) =>
-        value.Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string NormalizeMarkdown(string value) => value.ReplaceLineEndings("\n");
 
     private static string Digest(string domain, string json) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(domain + "\n" + HarnessCanonicalJson.Canonicalize(json))));
