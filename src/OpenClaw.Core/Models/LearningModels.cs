@@ -11,6 +11,8 @@ public sealed class LearningConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessIdentityEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HarnessEvidenceArchiveEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessApplyEnabled { get; set; }
     public string? HarnessEvaluatorPublicKey { get; set; }
     public HarnessCandidateEvaluationSpec? HarnessCandidateEvaluation { get; set; }

@@ -1,0 +1,254 @@
+using System.Text.Json;
+using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
+using OpenClaw.Core.Security;
+using OpenClaw.Gateway;
+using Xunit;
+
+namespace OpenClaw.Tests;
+
+public sealed class HarnessEvidenceArchiveTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "openclaw-evidence-" + Guid.NewGuid().ToString("N"));
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private static readonly string TurnId = new('a', 32);
+    private static readonly string InvocationId = new('b', 32);
+
+    [Fact]
+    public async Task CaptureAsync_WhenRetainedSourcesOverlap_ShouldJoinExactIdsAndKeepRawEvidenceSanitized()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var auditPath = Path.Join(_root, "audit", "tool-audit.jsonl");
+        using var audits = new ToolAuditLog(auditPath);
+        var usage = new ProviderUsageTracker();
+        var service = CreateService(store, snapshots, usage, audits);
+        var session = BuildSession(snapshot.Id);
+        var record = Usage(snapshot.Id, TurnId, 1);
+        using (var durable = new TurnTokenUsageAuditLog(Path.Join(_root, "audit", "turn-token-usage.jsonl")))
+        {
+            durable.RecordTurn(record);
+            durable.RecordTurn(Usage(snapshot.Id, new string('d', 32), 1));
+        }
+        usage.RecordTurn(record);
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2) with { IsEstimated = true, ModelId = "fallback" });
+        audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
+        audits.Record(Audit(snapshot.Id, new string('d', 32), new string('e', 32)));
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+        Assert.True(manifest.EvidenceComplete, string.Join(", ", manifest.Gaps));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Equal([0, 1, 2], run.Trace.History.Select(item => item.Position));
+        Assert.Equal([1, 2], run.Trace.Usage.Select(item => item.HarnessCallOrdinal!.Value));
+        Assert.False(run.Trace.Usage[0].IsEstimated);
+        Assert.True(run.Trace.Usage[1].IsEstimated);
+        Assert.Equal("fallback", run.Trace.Usage[1].ModelId);
+        Assert.Equal(InvocationId, Assert.Single(run.Trace.ToolAudits).InvocationId);
+        Assert.Equal(1, run.Trace.ToolAudits[0].AuditOrdinal);
+        Assert.Equal(25, run.Trace.ToolAudits[0].DurationMs);
+        Assert.Equal(50, Assert.Single(run.Trace.Turns).Evidence!.ModelTimeMs);
+        Assert.Equal(100, run.Trace.Turns[0].Evidence!.ElapsedMs);
+        Assert.Equal(HarnessEvidenceOutcomeKinds.Unknown, Assert.Single(run.Outcomes).Kind);
+        var json = JsonSerializer.Serialize(run, CoreJsonContext.Default.HarnessEvidenceRun);
+        Assert.DoesNotContain("example-secret", json);
+        Assert.Contains("REDACTED", json);
+
+        await service.AppendFeedbackAsync(manifest.Id, "test-operator", "Review the fallback choice.", Ct);
+        var updated = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Equal(manifest.TraceSha256, updated.Manifest.TraceSha256);
+        Assert.Collection(updated.Outcomes,
+            item => Assert.Equal(HarnessEvidenceOutcomeKinds.Unknown, item.Kind),
+            item =>
+            {
+                Assert.Equal(HarnessEvidenceOutcomeKinds.OperatorFeedback, item.Kind);
+                Assert.Equal("test-operator", item.Provenance);
+                Assert.Null(item.EvaluatorVersion);
+            });
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenHistoryUsageAndChildrenAreIncomplete_ShouldExplainGaps()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        var session = BuildSession(snapshot.Id, mixed: true, children: 1, cancellationObserved: true);
+        session.History.RemoveAt(0);
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2)); // The exact first ordinal is missing.
+        var service = CreateService(store, snapshots, usage, audits);
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+
+        Assert.False(manifest.EvidenceComplete);
+        Assert.Contains("snapshot_unavailable:" + TurnId, manifest.Gaps);
+        Assert.Contains("turn_attribution_unstable:" + TurnId, manifest.Gaps);
+        Assert.Contains("history_missing_or_compacted:" + TurnId, manifest.Gaps);
+        Assert.Contains("usage_missing_or_partial:" + TurnId, manifest.Gaps);
+        Assert.Contains("tool_audit_missing_or_partial:" + TurnId, manifest.Gaps);
+        Assert.Contains("child_turn_missing_or_partial:" + TurnId, manifest.Gaps);
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Equal(HarnessEvidenceOutcomeKinds.Cancellation, Assert.Single(run.Outcomes).Kind);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureAsync_WhenInvocationDidNotReachExecution_ShouldOnlyRequireAuditsForExecutedCalls(bool withAudit)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = BuildSession(snapshot.Id);
+        session.History[1].ToolCalls!.Add(new ToolInvocation
+        {
+            ToolName = "not_dispatched", Arguments = "{}", Duration = TimeSpan.Zero, ResultStatus = ToolResultStatuses.Blocked,
+            HarnessTurnId = TurnId, HarnessSnapshotId = snapshot.Id, HarnessInvocationId = new string('c', 32)
+        });
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 1));
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2));
+        if (withAudit)
+            audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, usage, audits)
+            .CaptureAsync(session, TurnId, Ct));
+
+        Assert.Equal(withAudit, manifest.EvidenceComplete);
+        if (!withAudit)
+            Assert.Contains("tool_payload_or_audit_unavailable:" + TurnId, manifest.Gaps);
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenTailStartsAfterNewline_ShouldRetainFirstCompleteRecord()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        var directory = Directory.CreateDirectory(Path.Join(_root, "audit")).FullName;
+        var path = Path.Join(directory, "turn-token-usage.jsonl");
+        var json = JsonSerializer.Serialize(Usage(snapshot.Id, TurnId, 1), TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord);
+        await File.WriteAllTextAsync(path, "{}\n" + json + "\n", Ct);
+        // Place the tail exactly at the complete record. The following malformed line is ignored.
+        using (var stream = File.OpenWrite(path))
+            stream.SetLength(8 * 1024 * 1024 + 3);
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, usage, audits)
+            .CaptureAsync(BuildSession(snapshot.Id), TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+
+        Assert.Equal(1, Assert.Single(run.Trace.Usage).HarnessCallOrdinal);
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenExpired_ShouldRemoveIndexTraceAndOutcomesTogether()
+    {
+        var archivePath = Path.Join(_root, "archive");
+        var clock = new TestClock();
+        using var store = new HarnessEvidenceArchiveStore(archivePath, clock, capacity: 1, retention: TimeSpan.FromDays(1));
+        var first = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        Assert.Null(await SaveAsync(store));
+        Assert.Equal(first.Id, Assert.Single(await store.ListAsync(Ct)).Id);
+
+        clock.UtcNow += TimeSpan.FromDays(2);
+        Assert.Null(await store.ReadAsync(first.Id, Ct));
+        await store.PruneAsync(Ct);
+        Assert.Empty(Directory.GetDirectories(archivePath));
+        Assert.Empty(await store.ListAsync(Ct));
+        Assert.NotNull(await SaveAsync(store));
+    }
+
+    [Fact]
+    public async Task ReadAsync_WhenTraceIsChanged_ShouldFailIntegrityCheck()
+    {
+        var archivePath = Path.Join(_root, "archive");
+        using var store = new HarnessEvidenceArchiveStore(archivePath);
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        var tracePath = Path.Join(archivePath, manifest.Id, "trace.json");
+        await File.WriteAllTextAsync(tracePath, "{}", Ct);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => store.ReadAsync(manifest.Id, Ct));
+    }
+
+    [Fact]
+    public async Task SaveAsync_WhenRootIsServed_ShouldRefuseToWrite()
+    {
+        var served = Path.Join(_root, "wwwroot");
+        var archivePath = Path.Join(served, "archive");
+        using var store = new HarnessEvidenceArchiveStore(archivePath, servedRoots: [served]);
+
+        await Assert.ThrowsAsync<IOException>(() => SaveAsync(store));
+        Assert.False(Directory.Exists(archivePath));
+    }
+
+    private HarnessEvidenceArchiveService CreateService(HarnessEvidenceArchiveStore store, FileHarnessSnapshotStore snapshots,
+        ProviderUsageTracker usage, ToolAuditLog audits)
+        => new(store, snapshots, usage, audits, new GatewayConfig { Memory = new MemoryConfig { StoragePath = _root } },
+            new RedactionPipeline([new BaselineSecretRedactor()]));
+
+    private static Task<HarnessEvidenceManifest?> SaveAsync(HarnessEvidenceArchiveStore store)
+        => store.SaveAsync("session", TurnId, null, ["snapshot_unavailable"], new HarnessEvidenceTrace(),
+            new HarnessEvidenceOutcome { Kind = HarnessEvidenceOutcomeKinds.Unknown, Source = "runtime",
+                Provenance = TurnId, ObservedAtUtc = DateTimeOffset.UtcNow }, Ct);
+
+    private static Session BuildSession(string snapshotId, bool mixed = false, int children = 0, bool cancellationObserved = false)
+    {
+        var session = new Session { Id = "session", ChannelId = "test", SenderId = "operator" };
+        session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
+        {
+            TurnId = TurnId, Kind = "turn", Status = mixed ? HarnessTurnAttributionStatuses.Mixed : HarnessTurnAttributionStatuses.Stable,
+            HarnessSnapshotId = snapshotId, CompletedAtUtc = DateTimeOffset.UtcNow,
+            Evidence = new HarnessEvidenceCounts { History = 3, Usage = 2, ToolAudits = 1, Children = children,
+                ModelTimeMs = 50, ElapsedMs = 100, CancellationObserved = cancellationObserved }
+        });
+        session.History.Add(new ChatTurn { Role = "user", Content = "Look up evidence", HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId });
+        session.History.Add(new ChatTurn
+        {
+            Role = "assistant", Content = "[tool_use]", HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId,
+            ToolCalls =
+            [
+                new ToolInvocation
+                {
+                    ToolName = "lookup", Arguments = """{"token":"example-secret"}""", Result = """{"password":"example-secret"}""",
+                    Duration = TimeSpan.FromMilliseconds(25), HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId,
+                    HarnessInvocationId = InvocationId, HarnessAuditOrdinal = 1
+                }
+            ]
+        });
+        session.History.Add(new ChatTurn { Role = "assistant", Content = "Result available", HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId });
+        return session;
+    }
+
+    private static TurnTokenUsageRecord Usage(string snapshotId, string id, int ordinal) => new()
+    {
+        SessionId = "session", ChannelId = "test", ProviderId = "test", ModelId = "model",
+        CorrelationId = "shared-request-id", HarnessSnapshotId = snapshotId, HarnessTurnId = id,
+        HarnessCallOrdinal = ordinal, EstimatedInputTokensByComponent = new(), InputTokens = 4
+    };
+
+    private static ToolAuditEntry Audit(string snapshotId, string turnId, string invocationId) => new()
+    {
+        SessionId = "session", ChannelId = "test", SenderId = "operator", ToolName = "lookup",
+        TimestampUtc = DateTimeOffset.UtcNow, CorrelationId = "shared-request-id", DurationMs = 25, Failed = false, TimedOut = false,
+        HarnessSnapshotId = snapshotId, HarnessTurnId = turnId, HarnessInvocationId = invocationId, HarnessAuditOrdinal = 1
+    };
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_root))
+            Directory.Delete(_root, recursive: true);
+    }
+
+    private sealed class TestClock : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = new(2026, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => UtcNow;
+    }
+}

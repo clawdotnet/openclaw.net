@@ -240,6 +240,8 @@ public sealed record ChatTurn
 public sealed record ToolInvocation
 {
     public string? HarnessInvocationId { get; init; }
+    /// <summary>Expected audit record ordinal for an actually executed tool, when evidence is enabled.</summary>
+    public int? HarnessAuditOrdinal { get; init; }
     public string? HarnessTurnId { get; init; }
     public string? HarnessSnapshotId { get; init; }
     public string? CallId { get; init; }
@@ -1791,6 +1793,14 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(HarnessSnapshot))]
 [JsonSerializable(typeof(HarnessSnapshotInput))]
 [JsonSerializable(typeof(HarnessTurnAttribution))]
+[JsonSerializable(typeof(HarnessEvidenceManifest))]
+[JsonSerializable(typeof(List<HarnessEvidenceManifest>))]
+[JsonSerializable(typeof(HarnessEvidenceRun))]
+[JsonSerializable(typeof(HarnessEvidenceTrace))]
+[JsonSerializable(typeof(List<HarnessEvidenceOutcome>))]
+[JsonSerializable(typeof(HarnessEvidenceOutcome))]
+[JsonSerializable(typeof(CaptureHarnessEvidenceRequest))]
+[JsonSerializable(typeof(AppendHarnessFeedbackRequest))]
 [JsonSourceGenerationOptions(
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
