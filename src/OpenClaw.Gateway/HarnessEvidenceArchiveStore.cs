@@ -188,11 +188,11 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             var name = Path.GetFileName(path);
-            if ((name.StartsWith(".write-", StringComparison.Ordinal) && IsId(name[7..]) ||
-                 name.StartsWith(".expired-", StringComparison.Ordinal) && IsId(name[9..])) &&
-                IsPrunableStagingDirectory(path) && Directory.GetLastWriteTimeUtc(path) < now.UtcDateTime.AddDays(-1))
+            if (name.StartsWith(".write-", StringComparison.Ordinal) && IsId(name[7..]) ||
+                name.StartsWith(".expired-", StringComparison.Ordinal) && IsId(name[9..]))
             {
-                DeleteRunDirectory(path);
+                if (!TryRemoveStagingDirectory(path, now))
+                    count++;
             }
         }
 
@@ -203,8 +203,16 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
             {
                 // Moving the complete directory removes it from the index before deleting its files.
                 var removed = Path.Join(_root, ".expired-" + manifest.Id);
-                Directory.Move(path, removed);
-                DeleteRunDirectory(removed);
+                try
+                {
+                    Directory.Move(path, removed);
+                    DeleteRunDirectory(removed);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Continue pruning other runs, but reserve capacity for the retained data.
+                    count++;
+                }
             }
             else
             {
@@ -215,11 +223,16 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
         return count;
     }
 
-    private static bool IsPrunableStagingDirectory(string path)
+    private static bool TryRemoveStagingDirectory(string path, DateTimeOffset now)
     {
         try
         {
-            return IsPrivate(path, directory: true);
+            if (!IsPrivate(path, directory: true))
+                return true;
+            if (Directory.GetLastWriteTimeUtc(path) >= now.UtcDateTime.AddDays(-1))
+                return false;
+            DeleteRunDirectory(path);
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -388,8 +401,13 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
 
     private static void DeleteRunDirectory(string path)
     {
-        // No recursive deletion or traversal of data outside the three archive files.
-        foreach (var file in Directory.EnumerateFiles(path))
+        var files = Directory.GetFileSystemEntries(path);
+        if (files.Any(file => Path.GetFileName(file) is not ("manifest.json" or "trace.json" or "outcomes.json") ||
+            !IsPrivate(file, directory: false)))
+        {
+            throw new IOException("Archive directory contains unexpected data.");
+        }
+        foreach (var file in files)
             File.Delete(file);
         Directory.Delete(path);
     }

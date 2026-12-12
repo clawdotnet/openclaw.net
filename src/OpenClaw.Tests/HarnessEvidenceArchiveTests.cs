@@ -69,6 +69,28 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureAsync_WhenPayloadCannotBeRedacted_ShouldOmitItAndMarkEvidenceIncomplete()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), audits);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        var session = BuildSession(snapshot.Id);
+        var calls = Assert.IsType<List<ToolInvocation>>(session.History[1].ToolCalls);
+        calls[0] = calls[0] with { Arguments = """{"key":"private-example","key":"private-example"}""", Result = "\"\\ud800\"" };
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+
+        Assert.False(manifest.EvidenceComplete);
+        Assert.Contains("tool_payload_redaction_failed:" + TurnId, manifest.Gaps);
+        var archived = Assert.Single(run.Trace.History.SelectMany(item => item.Turn.ToolCalls ?? []));
+        Assert.Equal("[REDACTED: payload unavailable]", archived.Arguments);
+        Assert.Equal("[REDACTED: payload unavailable]", archived.Result);
+    }
+
+    [Fact]
     public async Task CaptureAsync_WhenHistoryUsageAndChildrenAreIncomplete_ShouldExplainGaps()
     {
         using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
@@ -163,6 +185,26 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.Empty(Directory.GetDirectories(archivePath));
         Assert.Empty(await store.ListAsync(Ct));
         Assert.NotNull(await SaveAsync(store));
+    }
+
+    [Fact]
+    public async Task PruneAsync_WhenOneDirectoryCannotBeDeleted_ShouldPruneOthersAndKeepItsCapacityReserved()
+    {
+        var archivePath = Path.Join(_root, "archive");
+        var clock = new TestClock();
+        using var store = new HarnessEvidenceArchiveStore(archivePath, clock, capacity: 2, retention: TimeSpan.FromDays(1));
+        var first = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        var second = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        Directory.CreateDirectory(Path.Join(archivePath, first.Id, "unexpected"));
+
+        clock.UtcNow += TimeSpan.FromDays(2);
+        await store.PruneAsync(Ct);
+
+        var retained = Path.Join(archivePath, ".expired-" + first.Id);
+        Assert.True(Directory.Exists(Path.Join(retained, "unexpected")));
+        Assert.False(Directory.Exists(Path.Join(archivePath, second.Id)));
+        Assert.NotNull(await SaveAsync(store));
+        Assert.Null(await SaveAsync(store));
     }
 
     [Fact]
