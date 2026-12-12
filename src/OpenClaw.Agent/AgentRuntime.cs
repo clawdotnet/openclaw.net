@@ -75,6 +75,9 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly bool _backgroundExecutionEnabled;
     private readonly ITurnRoutingPolicy _turnRoutingPolicy;
     private readonly object _skillGate = new();
+    private readonly HarnessIdentityCapture? _harnessIdentity;
+    private readonly HarnessSnapshotSettings? _harnessSettings;
+    private string _harnessPrompt = string.Empty;
     private string[] _loadedSkillNames = [];
     private IReadOnlyList<SkillDefinition> _loadedSkills = [];
     private int _skillPromptLength;
@@ -125,7 +128,8 @@ public sealed class AgentRuntime : IAgentRuntime
         ITurnRoutingPolicy? turnRoutingPolicy = null,
         IGoalService? goalService = null,
         IReadOnlyList<IToolResultInterceptor>? interceptors = null,
-        CapabilitySlotExecutor? capabilitySlotExecutor = null)
+        CapabilitySlotExecutor? capabilitySlotExecutor = null,
+        IHarnessSnapshotSink? harnessSnapshotSink = null)
     {
         _logger = logger;
         _capabilitySlotExecutor = capabilitySlotExecutor;
@@ -198,8 +202,33 @@ public sealed class AgentRuntime : IAgentRuntime
         _modelExecutor = new AgentModelExecutor(chatClient, config, _circuitBreaker, llmExecutionService, _accounting, logger);
         _contextAssembler = new AgentPromptContextAssembler(memory, requireToolApproval, recall, profileStore,
             profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix);
+        if (harnessSnapshotSink is { } snapshotSink)
+        {
+            _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger);
+            _harnessSettings = new HarnessSnapshotSettings
+            {
+                Provider = _config.Provider,
+                Model = _config.Model,
+                FallbackModels = _config.FallbackModels?.ToArray() ?? [],
+                MaxTokens = _maxTokens,
+                Temperature = _temperature,
+                MaxHistoryTurns = _maxHistoryTurns,
+                MaxIterations = _maxIterations,
+                EnableCompaction = _enableCompaction,
+                CompactionThreshold = _compactionThreshold,
+                CompactionKeepRecent = _compactionKeepRecent,
+                RequireToolApproval = _requireToolApproval,
+                ParallelToolExecution = parallelToolExecution,
+                ToolTimeoutSeconds = toolTimeoutSeconds,
+                Recall = recall,
+                RuntimeVersion = HarnessIdentityCapture.ResolveVersion(typeof(AgentRuntime))
+            };
+        }
+
         ApplySkills(skills ?? []);
     }
+
+    public string? CurrentHarnessSnapshotId => _harnessIdentity?.CurrentSnapshotId;
 
     public IReadOnlyList<string> LoadedSkillNames
     {
@@ -248,7 +277,10 @@ public sealed class AgentRuntime : IAgentRuntime
         CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
-        _toolExecutor.ReplaceMcpTools(toAdd, toRemove);
+        if (_harnessIdentity is { } capture)
+            capture.Update(() => _toolExecutor.ReplaceMcpTools(toAdd, toRemove), CaptureHarnessDefinition);
+        else
+            _toolExecutor.ReplaceMcpTools(toAdd, toRemove);
         return Task.CompletedTask;
     }
 
@@ -307,8 +339,11 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
+        using var attribution = _harnessIdentity?.Begin(session, "turn");
         var turnCtx = new TurnContext
         {
+            HarnessSnapshotId = attribution?.SnapshotId,
+            HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
@@ -327,14 +362,22 @@ public sealed class AgentRuntime : IAgentRuntime
         }
 
         var resumeCheckpoint = AgentCheckpointManager.TryGetResumableCheckpoint(session);
+        if (attribution is not null)
+            attribution.ResumeCheckpointId = resumeCheckpoint?.CheckpointId;
         if (resumeCheckpoint is null)
         {
             // Record user turn
-            session.History.Add(new ChatTurn { Role = "user", Content = userMessage });
+            session.History.Add(new ChatTurn
+            {
+                Role = "user",
+                Content = userMessage,
+                HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                HarnessTurnId = turnCtx.HarnessTurnId
+            });
 
             // Compaction or simple trim
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, resolvedCorrelationId);
+                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx.HarnessTurnId);
             else
                 TrimHistory(session);
         }
@@ -512,7 +555,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, inputTokens, _skillPromptLength)
                     : new InputTokenComponentEstimate(),
                 isEstimated: response.Usage is null,
-                correlationId: turnCtx.CorrelationId);
+                turnCtx: turnCtx);
 
             if (TryRejectContractBudget(session, out contractBudgetMessage))
             {
@@ -542,6 +585,8 @@ public sealed class AgentRuntime : IAgentRuntime
                         messages.Add(new ChatMessage(ChatRole.System, continuationPrompt));
                         session.History.Add(new ChatTurn
                         {
+                            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                            HarnessTurnId = turnCtx.HarnessTurnId,
                             Role = "system",
                             Content = $"[goal_check:{i}] Continue working toward objective..."
                         });
@@ -553,7 +598,13 @@ public sealed class AgentRuntime : IAgentRuntime
                 }
                 // ── End Goal continuation check ──
 
-                session.History.Add(new ChatTurn { Role = "assistant", Content = text });
+                session.History.Add(new ChatTurn
+                {
+                    Role = "assistant",
+                    Content = text,
+                    HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                    HarnessTurnId = turnCtx.HarnessTurnId
+                });
                 AgentCheckpointManager.MarkCheckpointCompleted(session, SessionCheckpointStates.Completed, "final_response");
                 AppendContractSnapshot(session, "active");
                 LogTurnComplete(turnCtx);
@@ -570,6 +621,8 @@ public sealed class AgentRuntime : IAgentRuntime
 
             session.History.Add(new ChatTurn
             {
+                HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                HarnessTurnId = turnCtx.HarnessTurnId,
                 Role = "assistant",
                 Content = "[tool_use]",
                 ToolCalls = invocations
@@ -623,8 +676,11 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
+        using var attribution = _harnessIdentity?.Begin(session, "turn");
         var turnCtx = new TurnContext
         {
+            HarnessSnapshotId = attribution?.SnapshotId,
+            HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
@@ -653,12 +709,20 @@ public sealed class AgentRuntime : IAgentRuntime
         }
 
         var resumeCheckpoint = AgentCheckpointManager.TryGetResumableCheckpoint(session);
+        if (attribution is not null)
+            attribution.ResumeCheckpointId = resumeCheckpoint?.CheckpointId;
         if (resumeCheckpoint is null)
         {
-            session.History.Add(new ChatTurn { Role = "user", Content = userMessage });
+            session.History.Add(new ChatTurn
+            {
+                Role = "user",
+                Content = userMessage,
+                HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                HarnessTurnId = turnCtx.HarnessTurnId
+            });
 
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, resolvedCorrelationId);
+                await CompactHistoryAsync(session, ct, resolvedCorrelationId, turnCtx.HarnessTurnId);
             else
                 TrimHistory(session);
         }
@@ -783,7 +847,7 @@ public sealed class AgentRuntime : IAgentRuntime
                             ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, streamResult.InputTokens, _skillPromptLength)
                             : new InputTokenComponentEstimate(),
                         isEstimated: isUsageEstimated,
-                        correlationId: turnCtx.CorrelationId);
+                        turnCtx: turnCtx);
             }
 
             if (TryRejectContractBudget(session, out contractBudgetMessage))
@@ -813,6 +877,8 @@ public sealed class AgentRuntime : IAgentRuntime
                         messages.Add(new ChatMessage(ChatRole.System, continuationPrompt));
                         session.History.Add(new ChatTurn
                         {
+                            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                            HarnessTurnId = turnCtx.HarnessTurnId,
                             Role = "system",
                             Content = $"[goal_check:{i}] Continue working toward objective..."
                         });
@@ -821,7 +887,13 @@ public sealed class AgentRuntime : IAgentRuntime
                 }
                 // ── End Goal continuation check ──
 
-                session.History.Add(new ChatTurn { Role = "assistant", Content = finalText });
+                session.History.Add(new ChatTurn
+                {
+                    Role = "assistant",
+                    Content = finalText,
+                    HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                    HarnessTurnId = turnCtx.HarnessTurnId
+                });
                 AgentCheckpointManager.MarkCheckpointCompleted(session, SessionCheckpointStates.Completed, "final_response");
                 yield return AgentStreamEvent.Complete();
                 AppendContractSnapshot(session, "active");
@@ -844,6 +916,8 @@ public sealed class AgentRuntime : IAgentRuntime
 
             session.History.Add(new ChatTurn
             {
+                HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+                HarnessTurnId = turnCtx.HarnessTurnId,
                 Role = "assistant",
                 Content = "[tool_use]",
                 ToolCalls = invocations
@@ -865,9 +939,9 @@ public sealed class AgentRuntime : IAgentRuntime
 
     private void RecordTurnUsage(Session session, string providerId, string modelId,
         long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens,
-        InputTokenComponentEstimate estimatedInputTokensByComponent, bool isEstimated, string? correlationId)
+        InputTokenComponentEstimate estimatedInputTokensByComponent, bool isEstimated, TurnContext turnCtx)
         => _accounting.RecordTurnUsage(session, providerId, modelId, inputTokens, outputTokens,
-            cacheReadTokens, cacheWriteTokens, estimatedInputTokensByComponent, isEstimated, correlationId);
+            cacheReadTokens, cacheWriteTokens, estimatedInputTokensByComponent, isEstimated, turnCtx);
 
     private ValueTask<bool> TryInjectRecallAsync(List<ChatMessage> messages, string userMessage, CancellationToken ct)
         => _contextAssembler.TryInjectRecallAsync(messages, userMessage, ct);
@@ -889,6 +963,15 @@ public sealed class AgentRuntime : IAgentRuntime
     {
         var batch = await _toolLoop.ExecuteToolCallsAsync(toolCalls, session, turnCtx, isStreaming, approvalCallback, ct, callerCredentialContext);
         return (batch.Invocations, batch.Results);
+    }
+
+    private async Task<LlmExecutionResult> CallMetaLlmAsync(
+        Session session, List<ChatMessage> messages, ChatOptions options, TurnContext turnCtx, CancellationToken ct)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var result = await CallLlmWithResilienceAsync(session, messages, options, turnCtx, ct);
+        _accounting.RecordLlmResultUsage(session, turnCtx, Stopwatch.GetElapsedTime(started), messages, result, skillPromptLength: 0);
+        return result;
     }
 
     private Task<LlmExecutionResult> CallLlmWithResilienceAsync(
@@ -922,7 +1005,10 @@ public sealed class AgentRuntime : IAgentRuntime
     /// Compacts session history by summarizing older turns via the LLM.
     /// Keeps the most recent turns verbatim and replaces older ones with a summary.
     /// </summary>
-    public async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId = null)
+    public Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId = null)
+        => CompactHistoryAsync(session, ct, correlationId, parentTurnId: null);
+
+    private async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId, string? parentTurnId)
     {
         if (session.History.Count <= _compactionThreshold)
         {
@@ -974,8 +1060,11 @@ public sealed class AgentRuntime : IAgentRuntime
             };
 
             var summaryOptions = new ChatOptions { MaxOutputTokens = 256, Temperature = 0.3f };
+            using var attribution = _harnessIdentity?.Begin(session, "compaction", parentTurnId);
             var compactionTurnCtx = new TurnContext
             {
+                HarnessSnapshotId = attribution?.SnapshotId,
+                HarnessTurnId = attribution?.Id,
                 CorrelationId = ResolveCorrelationId(correlationId),
                 SessionId = session.Id,
                 ChannelId = session.ChannelId
@@ -985,14 +1074,7 @@ public sealed class AgentRuntime : IAgentRuntime
             var response = await CallLlmWithResilienceAsync(session, summaryMessages, summaryOptions, compactionTurnCtx, ct);
             summarySw.Stop();
 
-            var summaryInputTokens = response.Response.Usage?.InputTokenCount ?? 0;
-            var summaryOutputTokens = response.Response.Usage?.OutputTokenCount ?? 0;
-            session.AddTokenUsage(summaryInputTokens, summaryOutputTokens);
-            _recordContractTurnUsage?.Invoke(session, response.ProviderId, response.ModelId, summaryInputTokens, summaryOutputTokens);
-            compactionTurnCtx.RecordLlmCall(summarySw.Elapsed, summaryInputTokens, summaryOutputTokens);
-            _metrics?.IncrementLlmCalls();
-            _metrics?.AddInputTokens(summaryInputTokens);
-            _metrics?.AddOutputTokens(summaryOutputTokens);
+            _accounting.RecordLlmResultUsage(session, compactionTurnCtx, summarySw.Elapsed, summaryMessages, response, skillPromptLength: 0);
 
             var summary = response.Response.Text ?? "";
 
@@ -1002,6 +1084,8 @@ public sealed class AgentRuntime : IAgentRuntime
                 session.History.RemoveRange(0, toSummarizeCount);
                 session.History.Insert(0, new ChatTurn
                 {
+                    HarnessSnapshotId = compactionTurnCtx.HarnessSnapshotId,
+                    HarnessTurnId = compactionTurnCtx.HarnessTurnId,
                     Role = "system",
                     Content = $"[Previous conversation summary: {summary}]"
                 });
@@ -1379,8 +1463,11 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
+        using var attribution = _harnessIdentity?.Begin(session, "meta");
         var turnCtx = new TurnContext
         {
+            HarnessSnapshotId = attribution?.SnapshotId,
+            HarnessTurnId = attribution?.Id,
             CorrelationId = ResolveCorrelationId(null),
             SessionId = session.Id,
             ChannelId = session.ChannelId
@@ -1389,7 +1476,7 @@ public sealed class AgentRuntime : IAgentRuntime
         var sessionInputs = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
         {
             ["session_id"] = session.Id,
-            ["session_history"] = JsonSerializer.Serialize(session.History, CoreJsonContext.Default.ListChatTurn),
+            ["session_history"] = HarnessIdentityCapture.SerializeHistoryForModel(session.History),
             ["session_meta_runs"] = JsonSerializer.Serialize(session.MetaRunHistory, CoreJsonContext.Default.ListSessionMetaRunRecord)
         };
 
@@ -1835,7 +1922,7 @@ public sealed class AgentRuntime : IAgentRuntime
                         var stepSw = Stopwatch.StartNew();
                         var llmResult = await ExecuteMetaLlmStepWithPolicyAsync(
                             step,
-                            token => CallLlmWithResilienceAsync(session, messages, options, turnCtx, token),
+                            token => CallMetaLlmAsync(session, messages, options, turnCtx, token),
                             ct);
                         stepSw.Stop();
 
@@ -1909,7 +1996,7 @@ public sealed class AgentRuntime : IAgentRuntime
                         var stepSw = Stopwatch.StartNew();
                         var llmResult = await ExecuteMetaLlmStepWithPolicyAsync(
                             step,
-                            token => CallLlmWithResilienceAsync(session, messages, options, turnCtx, token),
+                            token => CallMetaLlmAsync(session, messages, options, turnCtx, token),
                             ct);
                         stepSw.Stop();
 
@@ -1987,7 +2074,7 @@ public sealed class AgentRuntime : IAgentRuntime
                         var stepSw = Stopwatch.StartNew();
                         var llmResult = await ExecuteMetaLlmStepWithPolicyAsync(
                             step,
-                            token => CallLlmWithResilienceAsync(session, messages, options, turnCtx, token),
+                            token => CallMetaLlmAsync(session, messages, options, turnCtx, token),
                             ct);
                         stepSw.Stop();
 
@@ -2457,7 +2544,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
                 var llmResult = await ExecuteMetaLlmStepWithPolicyAsync(
                     new MetaSkillStepDefinition { Id = childId, Kind = template.Kind, Retry = template.Retry, TimeoutSeconds = template.TimeoutSeconds },
-                    token => CallLlmWithResilienceAsync(session, messages, chatOptions, turnCtx, token),
+                    token => CallMetaLlmAsync(session, messages, chatOptions, turnCtx, token),
                     ct);
 
                 if (!llmResult.Completed)
@@ -3751,7 +3838,24 @@ public sealed class AgentRuntime : IAgentRuntime
         return contents;
     }
 
+    private HarnessSnapshot CaptureHarnessDefinition()
+        => HarnessSnapshotFactory.Create(
+            HarnessSnapshotRuntimes.Native,
+            _harnessPrompt,
+            _loadedSkills,
+            _toolExecutor.SnapshotTools(),
+            _hooks.Select(static hook => hook.GetType().FullName ?? hook.GetType().Name).ToArray(),
+            _harnessSettings!);
+
     private void ApplySkills(IReadOnlyList<SkillDefinition> skills)
+    {
+        if (_harnessIdentity is { } capture)
+            capture.Update(() => ApplySkillsCore(skills), CaptureHarnessDefinition);
+        else
+            ApplySkillsCore(skills);
+    }
+
+    private void ApplySkillsCore(IReadOnlyList<SkillDefinition> skills)
     {
         lock (_skillGate)
         {
@@ -3766,6 +3870,11 @@ public sealed class AgentRuntime : IAgentRuntime
             var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
             _skillPromptLength = skillSection.Length;
             _systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
+            if (_harnessIdentity is not null)
+            {
+                var index = SkillPromptBuilder.BuildIndex(promptVisibleSkills, _skillsConfig?.InstructionPrompt, includePaths: false);
+                _harnessPrompt = index.Length == 0 ? basePrompt : basePrompt + "\n" + index;
+            }
             _loadedSkills = skills;
             _loadedSkillNames = skills
                 .Select(skill => skill.Name)

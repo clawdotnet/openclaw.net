@@ -7,6 +7,8 @@ namespace OpenClaw.Agent;
 
 public interface IAgentRuntime
 {
+    string? CurrentHarnessSnapshotId => null;
+
     CircuitState CircuitBreakerState { get; }
     IReadOnlyList<string> LoadedSkillNames { get; }
 
