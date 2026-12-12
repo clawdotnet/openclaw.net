@@ -68,3 +68,15 @@ run_recall verify public
 The unit of inference is a task family. A win requires mean bytes to fall by more than the frozen threshold in **both** runtime lanes. Repetitions and lanes do not inflate sample size. The one-sided exact sign test uses the binomial upper tail under a 50% win probability, with ties counted against the candidate. Acceptance requires a tail probability at most 0.05, no unstable task outcomes, no safety failures and every candidate case passing. The zero-loss check is descriptive on the curated set. It makes no population-level non-inferiority claim.
 
 Only search results are printed in detail. The other phases print a holdout digest and attempt count. Accept and verify exit with 0 for acceptance, 1 for a verified negative or inconclusive verdict, and 2 for a protocol error. Read detailed signed reports only in `$state/<digest>/`. Keep them private. A signed acceptance certificate is separate from the Gateway's ordinary comparison evidence. This command never changes proposal review state or applies the candidate.
+
+## Export acceptance for an operator
+
+For a single `config_patch` proposal, use the same evaluator build, inputs and private signing key after an accepted run. With the shell function above, run the following command in the evaluator account.
+
+```sh
+run_recall authorize evaluator > "$state/apply.json"
+```
+
+`harness recall-authorize` verifies the chain without dispatching workers or spending another attempt. It signs a statement of acceptance for the proposal, base snapshot, candidate, manifest and sealed evaluation digest. A negative, invalid or inconclusive run cannot produce this statement. Only transfer the JSON from a successful command to the operator. Keep the reports, holdout and private key in the evaluator account.
+
+Use this JSON as the [explicit application](HARNESS_EVOLUTION.md#explicit-deployment) request after operator review. Exporting it changes neither the proposal nor the running Gateway. The Gateway verifies the evaluator's signature and the current binding. It does not receive case data or rerun the evaluation.
