@@ -47,12 +47,14 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
         }
     }
 
-    public Turn Begin(Session session, string kind, CancellationToken ct, TurnContext? parentContext = null)
+    public Generation ObserveGeneration() => Volatile.Read(ref _generation);
+
+    public Turn Begin(Session session, string kind, CancellationToken ct, TurnContext? parentContext = null, Generation? observedGeneration = null)
     {
         var parent = Parent.Value;
         parentContext ??= parent is not null && ReferenceEquals(parent.Session, session) ? parent.Context : null;
         parentContext?.RecordHarnessChild();
-        return new Turn(this, session, kind, Volatile.Read(ref _generation), parentContext?.HarnessTurnId, ct, captureEvidence);
+        return new Turn(this, session, kind, observedGeneration ?? ObserveGeneration(), parentContext?.HarnessTurnId, ct, captureEvidence);
     }
 
     public static IDisposable? LinkChildWork(Session session, TurnContext context)

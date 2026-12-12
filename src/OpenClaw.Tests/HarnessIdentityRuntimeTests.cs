@@ -24,6 +24,25 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     private readonly RecordingSink _sink = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Fact]
+    public void Begin_WhenGenerationChangesAfterPlanLookup_ShouldRetainObservedSnapshotAndMarkMixed()
+    {
+        var capture = new HarnessIdentityCapture(_sink, NullLogger.Instance, captureEvidence: false);
+        var session = NewSession();
+        var first = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "1").Build();
+        var later = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "2").Build();
+        capture.Update(static () => { }, () => first);
+        var observed = capture.ObserveGeneration();
+        Assert.Null(session.HarnessTurnAttributions);
+
+        capture.Update(static () => { }, () => later);
+        using (capture.Begin(session, "meta", Ct, observedGeneration: observed)) { }
+
+        var attribution = Assert.Single(session.HarnessTurnAttributions!);
+        Assert.Equal(first.Id, attribution.HarnessSnapshotId);
+        Assert.Equal(HarnessTurnAttributionStatuses.Mixed, attribution.Status);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
