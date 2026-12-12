@@ -1378,6 +1378,7 @@ public sealed class AgentRuntime : IAgentRuntime
         if (!_metaSkillsEnabled)
             return "Error: Meta skill invocation is disabled by runtime policy.";
 
+        var observedGeneration = _harnessIdentity?.ObserveGeneration();
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1463,7 +1464,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
+        using var attribution = _harnessIdentity?.Begin(session, "meta", observedGeneration: observedGeneration);
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
