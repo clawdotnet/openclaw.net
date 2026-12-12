@@ -6,6 +6,8 @@ All notable changes to this project are tracked in this file.
 
 ### Harness evaluation
 
+- Added opt-in [read failure diagnosis](docs/HARNESS_LESSONS.md) and reviewed managed lessons with signed evidence, expiry and revocation.
+
 - Added opt-in [explicit application and rollback](docs/HARNESS_EVOLUTION.md#explicit-deployment) for one reviewed managed skill or sealed recall patch at a time. Changes activate on a controlled Gateway restart.
 
 - Added an [offline sealed recall experiment](docs/SEALED_RECALL.md) with isolated native and MAF turns, signed pilot and freeze records, a single-use holdout and paired context measurements.
