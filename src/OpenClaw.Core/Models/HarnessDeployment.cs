@@ -1,6 +1,7 @@
 namespace OpenClaw.Core.Models;
 
-public sealed record HarnessApplyRequest(string BaseSnapshotId, string CandidateDigest, string EvaluationDigest);
+public sealed record HarnessApplyRequest(string BaseSnapshotId, string CandidateDigest, string EvaluationDigest,
+    string? RecallAcceptanceSignature = null);
 
 public static class HarnessApplicationStates
 {

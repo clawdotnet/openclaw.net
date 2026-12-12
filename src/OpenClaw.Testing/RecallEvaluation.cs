@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
 using OpenClaw.Recall;
@@ -108,6 +109,26 @@ public static class RecallEvaluation
         var observations = await CompareAsync(holdout, candidate, control, variant, frozen.Report.Policy, run, ct);
         ct.ThrowIfCancellationRequested();
         return Save(finalPath, new(binding, frozen.Report.Policy, "accept", frozen.Digest, 1, observations), key);
+    }
+
+    public static async Task<HarnessApplyRequest> AuthorizeAsync(HarnessExperiment experiment, string slice,
+        string distribution, ECDsa key, CancellationToken ct)
+    {
+        var accepted = await RunAsync("verify", experiment, slice, distribution, key, ct);
+        return Authorize(accepted, key);
+    }
+
+    // Called after verify has authenticated all three links. Never sign a search verdict.
+    internal static HarnessApplyRequest Authorize(RecallCertificate certificate, ECDsa key)
+    {
+        if (certificate.Report is not { Phase: "accept", Attempts: 1, Result.Verdict: "accepted",
+                Binding: { Version: "recall-v1" } binding, ParentDigest: not null } report ||
+            key.KeySize != 256 || certificate.Digest != Convert.ToHexStringLower(Hash(report)) ||
+            !key.VerifyHash(Hash(report), Convert.FromBase64String(certificate.Signature)))
+            throw new InvalidDataException("Only a verified sealed acceptance can authorize a recall change.");
+        var request = new HarnessApplyRequest(binding.SnapshotId, binding.CandidateDigest, certificate.Digest);
+        var hash = HarnessRecallAcceptance.Hash(binding.ProposalId, binding.SearchSpecDigest, request);
+        return request with { RecallAcceptanceSignature = Convert.ToBase64String(key.SignHash(hash)) };
     }
 
     private static void CheckBudget(HarnessEvaluationSpec spec, RecallPolicy policy)

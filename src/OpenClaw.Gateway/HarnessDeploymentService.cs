@@ -21,6 +21,9 @@ internal sealed class HarnessDeploymentService(
     private static readonly SemaphoreSlim Gate = new(1, 1);
     private static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
 
+    internal GatewayConfig RuntimeConfig { get; } = config.Learning.HarnessApplyEnabled
+        ? config.CopyForHarnessDeployment() : config;
+
     private bool Enabled => config.Learning is
         { Enabled: true, HarnessEvolutionEnabled: true, HarnessIdentityEnabled: true, HarnessApplyEnabled: true };
 
@@ -171,7 +174,8 @@ internal sealed class HarnessDeploymentService(
         var candidate = harness.Candidate!;
         if (HarnessCandidateValidator.Validate(candidate.Payload, config.Learning.HarnessCandidateEvaluation).Candidate is not { } canonical ||
             canonical.PayloadDigest != candidate.PayloadDigest || canonical.Payload.Edits is not [{ } edit] || edit.ApplyMode != harness.ApplyMode ||
-            edit.Component != harness.Component || harness.ApplyMode != HarnessEvolutionApplyModes.SkillUpdate ||
+            edit.Component != harness.Component || harness.ApplyMode is not (HarnessEvolutionApplyModes.SkillUpdate or HarnessEvolutionApplyModes.ConfigPatch) ||
+            edit.Skill is not null && approval.RecallAcceptanceSignature is not null ||
             proposal.RiskLevel is "high" or "critical" || harness.RiskLevel is "high" or "critical" ||
             candidate.PayloadDigest != approval.CandidateDigest || candidate.Payload.BaseSnapshotId != approval.BaseSnapshotId ||
             approval.EvaluationDigest is not { Length: 64 } || !approval.EvaluationDigest.All(char.IsAsciiHexDigitLower))
@@ -192,6 +196,13 @@ internal sealed class HarnessDeploymentService(
         key.ImportSubjectPublicKeyInfo(bytes, out var read);
         if (read != bytes.Length || key.KeySize != 256)
             throw new HarnessDeploymentConflictException("Invalid evaluator key.");
+
+        if (candidate.Payload.Edits is [{ Recall: not null }])
+        {
+            if (!HarnessRecallAcceptance.Verify(proposal.Id, candidate, approval, key))
+                throw new HarnessDeploymentConflictException("A signed, accepted sealed evaluation is required.");
+            return;
+        }
 
         var snapshot = await validation.LoadSnapshotAsync(approval.BaseSnapshotId, ct);
         if (snapshot is null || !HarnessCandidateValidationService.ContainsInput(snapshot,
@@ -254,6 +265,8 @@ internal sealed class HarnessDeploymentService(
 
     private async Task<string?> ReadSourceAsync(HarnessCandidateEdit edit, CancellationToken ct)
     {
+        if (edit.Recall is not null)
+            return RecallJson(config.Memory.Recall);
         var name = edit.Skill!.Name;
         var directory = SkillPath(name);
         if (config.Skills.Entries.ContainsKey(name) || new DirectoryInfo(directory).LinkTarget is not null ||
@@ -278,10 +291,30 @@ internal sealed class HarnessDeploymentService(
         return metadata + "\n" + text;
     }
 
-    private static string Materialize(HarnessCandidateEdit edit) => edit.Skill!.Markdown;
+    private static string RecallJson(MemoryRecallConfig recall) =>
+        JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig);
+
+    private string Materialize(HarnessCandidateEdit edit)
+    {
+        if (edit.Recall is not { } patch)
+            return edit.Skill!.Markdown;
+        return RecallJson(new MemoryRecallConfig
+        {
+            Enabled = config.Memory.Recall.Enabled,
+            MaxNotes = patch.MaxNotes ?? config.Memory.Recall.MaxNotes,
+            MaxChars = patch.MaxChars ?? config.Memory.Recall.MaxChars
+        });
+    }
 
     private void Install(HarnessCandidateEdit edit)
     {
+        if (edit.Recall is { } patch)
+        {
+            var recall = RuntimeConfig.Memory.Recall;
+            recall.MaxNotes = patch.MaxNotes ?? recall.MaxNotes;
+            recall.MaxChars = patch.MaxChars ?? recall.MaxChars;
+            return;
+        }
         var skill = edit.Skill!;
         config.Skills.DeployedSkill = SkillLoader.PreviewTextManagedSkill(skill.Markdown, SkillPath(skill.Name),
             config.Skills, NullLogger.Instance) ?? throw new HarnessDeploymentConflictException("Cannot install managed skill.");
@@ -289,6 +322,13 @@ internal sealed class HarnessDeploymentService(
 
     private void CheckActivated(HarnessCandidateEdit edit, HarnessVersion version, IAgentRuntime runtime)
     {
+        if (edit.Recall is not null)
+        {
+            if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
+                RecallJson(RuntimeConfig.Memory.Recall) != version.After)
+                throw new HarnessDeploymentConflictException("The active recall settings do not match the deployment.");
+            return;
+        }
         if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
             config.Skills.DeployedSkill is not { } deployed || deployed.Name != edit.Skill!.Name ||
             !runtime.LoadedSkills.Contains(deployed) || version.After != edit.Skill.Markdown)
@@ -297,6 +337,13 @@ internal sealed class HarnessDeploymentService(
 
     private void CheckRestored(HarnessCandidateEdit edit, HarnessVersion version, IAgentRuntime runtime)
     {
+        if (edit.Recall is not null)
+        {
+            if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
+                RecallJson(RuntimeConfig.Memory.Recall) != version.Before)
+                throw new HarnessDeploymentConflictException("The active recall settings do not match the deployment.");
+            return;
+        }
         var skill = runtime.LoadedSkills.SingleOrDefault(s => string.Equals(s.Name, edit.Skill!.Name, StringComparison.OrdinalIgnoreCase));
         if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
             (version.Before is null ? skill is not null : skill is null || skill.Source != SkillSource.Managed ||

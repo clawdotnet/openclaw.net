@@ -26,7 +26,7 @@ public sealed class HarnessDeploymentTests : IDisposable
     private readonly EvidenceBundleService _evidence;
     private readonly HarnessCandidateValidationService _validation;
     private readonly Sink _sink = new();
-    private HarnessDeploymentService Deployment => new(_config, _learning, _validation, _evidence, _ledger);
+    private HarnessDeploymentService Deployment { get; set; } = null!;
     private const string Markdown = "---\nname: concise\ndescription: Brief answers\n---\nRespond in one sentence.";
     private static HarnessCandidateEdit Skill => new()
     {
@@ -61,9 +61,10 @@ public sealed class HarnessDeploymentTests : IDisposable
     private AgentRuntime Start(bool approval = true)
     {
         _config.Skills.DeployedSkill = null;
+        Deployment = new(_config, _learning, _validation, _evidence, _ledger);
         return new AgentRuntime(Substitute.For<IChatClient>(), [], _memory, _config.Llm, 10,
             SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance), skillsConfig: _config.Skills,
-            requireToolApproval: approval, recall: _config.Memory.Recall, harnessSnapshotSink: _sink);
+            requireToolApproval: approval, recall: Deployment.RuntimeConfig.Memory.Recall, harnessSnapshotSink: _sink);
     }
 
     private static HarnessEvolutionProposalCreateRequest Request(IAgentRuntime runtime, HarnessCandidateEdit edit,
@@ -163,6 +164,22 @@ public sealed class HarnessDeploymentTests : IDisposable
     }
 
     [Fact]
+    public async Task ActivateAsync_WhenBaseChangesBeforeRestart_ShouldLeaveOriginalAvailableForCancellation()
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        var changed = Start(approval: false);
+        await Deployment.ActivateAsync(changed, Ct);
+        Assert.Empty(changed.LoadedSkills);
+        Assert.Equal("restart_required", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+        var cancelled = await Deployment.ChangeAsync(id, null, true, changed, "operator", Ct);
+        Assert.Equal(changed.CurrentHarnessSnapshotId, cancelled.HarnessApplication!.RestoredSnapshotId);
+        Assert.Equal("approved", cancelled.Status);
+    }
+
+    [Fact]
     public async Task ActivateAsync_WhenReloadFails_ShouldRemainStagedAndAllowCancellation()
     {
         var runtime = Start();
@@ -231,6 +248,64 @@ public sealed class HarnessDeploymentTests : IDisposable
         var error = await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Deployment.ChangeAsync(id, binding, false, runtime, "operator", Ct));
         Assert.Contains("expired", error.Message);
         Assert.Equal("approved", (await _learning.GetAsync(id, Ct))!.Status);
+    }
+
+    [Theory]
+    [InlineData(2, null)]
+    [InlineData(null, 1024)]
+    [InlineData(4, 4096)]
+    public async Task ChangeAsync_WhenRecallAccepted_ShouldPinRuntimeLimitsUntilRestartAndRestoreOnlyThoseLimits(
+        int? notes, int? chars)
+    {
+        _config.Memory.Recall = new MemoryRecallConfig { Enabled = true, MaxNotes = 8, MaxChars = 8000 };
+        var original = Start();
+        var edit = new HarnessCandidateEdit
+        {
+            ApplyMode = "config_patch", Component = "memory", Recall = new() { MaxNotes = notes, MaxChars = chars }
+        };
+        var proposal = await _learning.CreateHarnessChangeProposalAsync(Request(original, edit), Ct, original);
+        var id = proposal.Id;
+        var candidate = proposal.HarnessEvolution!.Candidate!;
+        await _learning.ApproveAsync(id, original, Ct);
+        var unsigned = new HarnessApplyRequest(original.CurrentHarnessSnapshotId!, candidate.PayloadDigest, new string('c', 64));
+        Task<LearningProposal> Apply(HarnessApplyRequest body) => Deployment.ChangeAsync(id, body, false, original, "operator", Ct);
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Apply(unsigned));
+        var binding = unsigned with
+        {
+            RecallAcceptanceSignature = Convert.ToBase64String(_key.SignHash(
+                HarnessRecallAcceptance.Hash(id, candidate.EvaluationSpecDigest, unsigned)))
+        };
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Apply(binding with { EvaluationDigest = new string('d', 64) }));
+        Assert.Equal("restart_required", (await Apply(binding)).HarnessApplication!.State);
+        Assert.Equal(8, Deployment.RuntimeConfig.Memory.Recall.MaxNotes);
+        Assert.Equal(8000, Deployment.RuntimeConfig.Memory.Recall.MaxChars);
+        var active = Start();
+        await Deployment.ActivateAsync(active, Ct);
+        Assert.Equal(notes ?? 8, Deployment.RuntimeConfig.Memory.Recall.MaxNotes);
+        Assert.Equal(chars ?? 8000, Deployment.RuntimeConfig.Memory.Recall.MaxChars);
+        Assert.Equal(8, _config.Memory.Recall.MaxNotes);
+        Assert.Equal(8000, _config.Memory.Recall.MaxChars);
+        Assert.NotEqual(original.CurrentHarnessSnapshotId, active.CurrentHarnessSnapshotId);
+        Assert.Equal("applied", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+        var after = active.CurrentHarnessSnapshotId;
+        active = Start();
+        await Deployment.ActivateAsync(active, Ct);
+        Assert.Equal(after, active.CurrentHarnessSnapshotId);
+
+        Task<LearningProposal> Rollback() => Deployment.ChangeAsync(id, null, true, active, "operator", Ct);
+        var recall = Deployment.RuntimeConfig.Memory.Recall;
+        var limit = recall.MaxChars;
+        recall.MaxChars = 1111;
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(Rollback);
+        recall.MaxChars = limit;
+        Assert.Equal("rollback_restart_required", (await Rollback()).HarnessApplication!.State);
+        Assert.Equal(limit, recall.MaxChars);
+        _config.Memory.RegressionCaptureMaxFiles = 71;
+        var restored = Start();
+        await Deployment.ActivateAsync(restored, Ct);
+        Assert.Equal(original.CurrentHarnessSnapshotId, restored.CurrentHarnessSnapshotId);
+        Assert.Equal(71, Deployment.RuntimeConfig.Memory.RegressionCaptureMaxFiles);
+        Assert.Equal("rolled_back", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
     }
 
     [Theory]

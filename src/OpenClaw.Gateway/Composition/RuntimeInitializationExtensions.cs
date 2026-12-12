@@ -173,9 +173,10 @@ internal static partial class RuntimeInitializationExtensions
 
         var agentLogger = loggerFactory.CreateLogger("AgentRuntime");
         var orchestratorId = RuntimeOrchestrator.Normalize(config.Runtime.Orchestrator);
+        var deployment = app.Services.GetService<HarnessDeploymentService>();
         var agentRuntime = CreateAgentRuntime(
             app.Services,
-            config,
+            deployment?.RuntimeConfig ?? config,
             startup.RuntimeState,
             chatClient,
             tools,
@@ -194,24 +195,8 @@ internal static partial class RuntimeInitializationExtensions
             services.ToolSandbox,
             interceptors);
         runtimeForLoadSkill = agentRuntime;
-        if (app.Services.GetService<HarnessDeploymentService>() is { } deployment)
-        {
-            await deployment.ActivateAsync(agentRuntime, app.Lifetime.ApplicationStopping);
-            if (config.Skills.DeployedSkill is not null)
-            {
-                skills = [.. agentRuntime.LoadedSkills];
-                artifactRuntime.ReplaceSkills(skills);
-            }
-        }
-        if (agentRuntime is AgentRuntime concreteRuntime)
-        {
-            services.CommandProcessor.SetCompactCallback(async (session, ct) =>
-            {
-                await concreteRuntime.CompactHistoryAsync(session, ct);
-                return session.History.Count;
-            });
-        }
-
+        skills = await FinishAgentInitializationAsync(services, deployment, agentRuntime, skills, artifactRuntime,
+            app.Lifetime.ApplicationStopping);
         WireLoopCommandCallback(app, services);
 
         var middlewarePipeline = CreateMiddlewarePipeline(config, loggerFactory, services.ContractGovernance, services.SessionManager);

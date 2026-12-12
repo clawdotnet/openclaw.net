@@ -1448,9 +1448,9 @@ Use it when repeated requests resemble the sessions that produced this draft.
         if (!IsKnownHarnessApplyMode(applyMode))
             errors.Add($"Harness evolution apply mode '{applyMode}' is not supported.");
         if (applyMode != HarnessEvolutionApplyModes.ManualOnly &&
-            (applyMode != HarnessEvolutionApplyModes.SkillUpdate ||
+            (applyMode is not (HarnessEvolutionApplyModes.SkillUpdate or HarnessEvolutionApplyModes.ConfigPatch) ||
              candidate?.Edits is not [{ } edit] || edit.ApplyMode != applyMode || edit.Component != component))
-            errors.Add("Explicit application requires a single matching typed skill update.");
+            errors.Add("Explicit application requires a single matching typed skill or recall edit.");
         if (isAutoApplicable)
             errors.Add("Harness evolution proposals are not auto-applicable in this version.");
         if (IsHighOrCriticalRisk(riskLevel) && isAutoApplicable)
