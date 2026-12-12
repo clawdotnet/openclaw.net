@@ -1,5 +1,7 @@
 # Harness Regression Suite
 
+Use [harness comparison](HARNESS_COMPARISON.md) for paired baseline and candidate outcomes, prediction verdicts, and signed evidence import. The regression suite below tests general runtime guarantees.
+
 The Harness Regression Suite checks whether important OpenClaw.NET runtime guarantees still hold.
 
 It is designed for:

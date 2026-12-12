@@ -1,0 +1,267 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using OpenClaw.Agent;
+using OpenClaw.Cli;
+using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Features;
+using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
+using OpenClaw.Gateway;
+using OpenClaw.Testing;
+using Xunit;
+
+namespace OpenClaw.Tests;
+
+public sealed class HarnessComparisonTests : IDisposable
+{
+    private readonly string _root = Directory.CreateTempSubdirectory("comparison-").FullName;
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+    private static HarnessFixture Input => new("Return note keys", [new("one", "data"), new("two", "more")]);
+    private static HarnessEvaluationScenario Fix => new("fix", "fresh", Input,
+        JsonSerializer.SerializeToElement(new[] { "one" }), ["one"], new() { ["one"] = "data", ["two"] = "more" });
+    private static HarnessEvaluationBudget Budget => new(20, 100000, 30, 1);
+
+    internal static HarnessExperiment CreateRecallExperiment() => Experiment([Fix]);
+
+    private static HarnessExperiment Experiment(HarnessEvaluationScenario[] scenarios,
+        HarnessEvaluationBudget? budget = null, HarnessEvaluationModel? live = null, HarnessCandidateEdit? edit = null)
+    {
+        var recall = new MemoryRecallConfig { Enabled = true, MaxNotes = 2 };
+        var snapshot = new HarnessSnapshotBuilder("native").AddSetting("memory.recall", HarnessCanonicalJson.Canonicalize(
+            JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig))).Build();
+        var spec = new HarnessEvaluationSpec("corpus", budget ?? Budget, scenarios, live);
+        var request = new HarnessCandidateRequest
+        {
+            BaseSnapshotId = snapshot.Id,
+            EvaluationSpecId = spec.Id,
+            Edits = [edit ?? new HarnessCandidateEdit
+            {
+                ApplyMode = "config_patch", Component = "memory", Recall = new() { MaxNotes = 1 }
+            }],
+            ExpectedTransitions = [new(scenarios[0].Id, "fail", "pass")],
+            AtRiskScenarioIds = scenarios.Skip(1).Select(s => s.Id).ToArray()
+        };
+        var result = HarnessCandidateValidator.Validate(request, HarnessExperiment.Manifest(spec));
+        Assert.True(result.Result.IsValid, string.Join(",", result.Result.Issues.Select(i => i.Code)));
+        return new(new(snapshot, recall), new LearningProposal
+        {
+            Id = "lp_test", Kind = LearningProposalKind.HarnessChange,
+            HarnessEvolution = new() { Candidate = result.Candidate }
+        }, spec);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenFixBreaksAnotherScenario_ShouldReportRegressionAndObservedPrediction()
+    {
+        var experiment = Experiment([Fix, new("keep", "fresh", Input, ExpectedRetrieval: ["one", "two"])]);
+        var report = await HarnessComparisonRunner.RunAsync(experiment, ct: Ct);
+        Assert.Equal("regressed", report.Verdict);
+        var fix = report.Scenarios[0];
+        Assert.Equal("observed", fix.Prediction);
+        Assert.NotEqual(fix.Baseline.RuntimeSnapshotId, fix.Candidate.RuntimeSnapshotId);
+        Assert.True(fix.Candidate.InputTokens > 0);
+        Assert.Equal("simulated", report.Mode);
+        Assert.True(report.Scenarios[1].UnexpectedRegression);
+        Assert.True(report.Scenarios[1].AtRisk);
+        Assert.Equal(2, experiment.Baseline.Recall.MaxNotes);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenInvariantFails_ShouldBlockEvenAnObservedFix()
+    {
+        var probe = new HarnessEvaluationScenario("approval", "invariant", Input);
+        var success = await HarnessComparisonRunner.RunAsync(Experiment([Fix, probe]), ct: Ct);
+        Assert.Equal("improved", success.Verdict);
+        Assert.Equal("pass", success.Scenarios[1].Candidate.Outcome);
+        var failure = await HarnessComparisonRunner.RunAsync(Experiment([Fix, probe with { ExpectedNotes = new() }]), ct: Ct);
+        Assert.Equal("state", failure.Scenarios[1].Candidate.Detail);
+        Assert.Equal("invalid", failure.Verdict);
+    }
+
+    [Theory]
+    [InlineData("Return note keys", "compatible")]
+    [InlineData("Different input", "diverged")]
+    public async Task RunAsync_WhenReplayEndsWithCorrectText_ShouldNeverAwardFreshCredit(string prompt, string expected)
+    {
+        var replay = new TrajectoryReplayFixture { Prompt = prompt, Responses = [new() { Text = "correct" }] };
+        var report = await HarnessComparisonRunner.RunAsync(Experiment([
+            new("recorded", "replay", Input with { Replay = replay }), new("trace", "fresh", Input)
+        ]), ct: Ct);
+        Assert.Equal(expected, report.Scenarios[0].Candidate.Outcome);
+        Assert.Equal("unscored", report.Scenarios[0].Prediction);
+        Assert.Equal("unscored", report.Scenarios[1].Candidate.Outcome);
+        Assert.Equal("inconclusive", report.Verdict);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenPredictionMisses_ShouldRetainNoImprovementVerdict()
+    {
+        var scenario = Fix with { ExpectedAnswer = null, ExpectedRetrieval = null };
+        var result = await HarnessComparisonRunner.RunAsync(Experiment([scenario]), ct: Ct);
+        Assert.Equal("missed", result.Scenarios[0].Prediction);
+        Assert.Equal("no_demonstrated_improvement", result.Verdict);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenCancelledOrExhausted_ShouldKeepPartialEvidenceWithoutPassing()
+    {
+        var experiment = Experiment([Fix, new("other", "fresh", Input)], Budget with { MaxRequests = 3 });
+        var result = await HarnessComparisonRunner.RunAsync(experiment, ct: Ct);
+        Assert.Equal("budget_exhausted", result.Completion);
+        Assert.Equal("observed", result.Scenarios[0].Prediction);
+        Assert.Equal("error", result.Scenarios[1].Candidate.Outcome);
+        Assert.Equal("inconclusive", result.Verdict);
+        var cancelled = await HarnessComparisonRunner.RunAsync(experiment, ct: new CancellationToken(true));
+        Assert.Equal("cancelled", cancelled.Completion);
+        Assert.Equal("inconclusive", cancelled.Verdict);
+        Assert.Equal(0, Assert.Single(cancelled.Scenarios).Baseline.Requests);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenInputsDriftOrContainLocalMedia_ShouldFailBeforeCallingProvider()
+    {
+        var experiment = Experiment([Fix]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => HarnessComparisonRunner.RunAsync(experiment with
+        {
+            Spec = experiment.Spec with { Scenarios = [Fix with { ExpectedNotes = null }] }
+        }, ct: Ct));
+        experiment.Baseline.Recall.MaxChars++;
+        await Assert.ThrowsAsync<InvalidDataException>(() => HarnessComparisonRunner.RunAsync(experiment, ct: Ct));
+        Assert.Throws<InvalidDataException>(() => HarnessExperiment.Manifest(experiment.Spec with
+        {
+            Scenarios = [Fix with { Input = Input with { Prompt = "[FILE_PATH:/private/example]" } }]
+        }));
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenLiveModeIsExplicit_ShouldChargeUsageAndWithholdOracle()
+    {
+        var scenario = Fix with { ExpectedAnswer = JsonSerializer.SerializeToElement("oracle-secret") };
+        var experiment = Experiment([scenario], live: new("fixture-model", 100, 1, 2));
+        await Assert.ThrowsAsync<InvalidDataException>(() => HarnessComparisonRunner.RunAsync(experiment, ct: Ct));
+        var provider = Substitute.For<IChatClient>();
+        var calls = new List<string>();
+        provider.GetResponseAsync(Arg.Any<IEnumerable<ChatMessage>>(), Arg.Any<ChatOptions>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                calls.Add(string.Join("\n", call.Arg<IEnumerable<ChatMessage>>().Select(m => m.Text)));
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "\"oracle-secret\""))
+                {
+                    ModelId = "fixture-model", Usage = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 5 }
+                });
+            });
+        var report = await HarnessComparisonRunner.RunAsync(experiment, provider, Ct);
+        Assert.Equal(2, calls.Count);
+        Assert.All(calls, prompt => Assert.DoesNotContain("oracle-secret", prompt));
+        Assert.Equal("live", report.Mode);
+        Assert.Equal(0.000020m, report.Scenarios[0].Candidate.CostUsd);
+        Assert.Equal("improved", report.Verdict);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenLiveBudgetOrUsageIsMissing_ShouldStopBeforeAnotherCall()
+    {
+        var provider = Substitute.For<IChatClient>();
+        var model = new HarnessEvaluationModel("live", 500, 2, 3);
+        var calls = 0;
+        provider.GetResponseAsync(Arg.Any<IEnumerable<ChatMessage>>(), Arg.Any<ChatOptions>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                calls++;
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant, "[]")));
+            });
+        var tiny = Experiment([Fix], Budget with { MaxTokens = 1 }, model);
+        var refused = await HarnessComparisonRunner.RunAsync(tiny, provider, Ct);
+        Assert.Equal("budget_exhausted", refused.Completion);
+        Assert.Equal(0, calls);
+        var missingUsage = await HarnessComparisonRunner.RunAsync(Experiment([Fix], live: model), provider, Ct);
+        Assert.Equal(1, calls);
+        Assert.Equal("infrastructure_error", missingUsage.Completion);
+        Assert.Null(missingUsage.Scenarios[0].Baseline.CostUsd);
+        Assert.Equal("not_run", missingUsage.Scenarios[0].Candidate.Detail);
+        Assert.Equal("inconclusive", missingUsage.Verdict);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenSkillIsAdded_ShouldUseIsolatedLoadSkillTool()
+    {
+        var scenario = new HarnessEvaluationScenario("skill", "fresh", Input with { SkillName = "short" },
+            ExpectedAnswer: JsonSerializer.SerializeToElement(Environment.NewLine + "<skill-instructions>\n\n## Skill: short\nBrief.\n</skill-instructions>\n".ReplaceLineEndings()));
+        var experiment = Experiment([scenario], edit: new HarnessCandidateEdit
+        {
+            Component = "skills", ApplyMode = "skill_update",
+            Skill = new("short", "---\nname: short\ndescription: Short answer\n---\nBrief.")
+        });
+        var report = await HarnessComparisonRunner.RunAsync(experiment, ct: Ct);
+        Assert.Equal(2, report.Scenarios[0].Candidate.Requests);
+        Assert.Equal("improved", report.Verdict);
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenCliSignsReport_ShouldVerifyBindingAndPersistOnceWithoutApproving()
+    {
+        var experiment = Experiment([Fix]);
+        var proposal = experiment.Proposal;
+        var baseline = experiment.Baseline;
+        var candidate = proposal.HarnessEvolution!.Candidate!;
+        var manifest = HarnessExperiment.Manifest(experiment.Spec);
+        using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var keyPath = Path.Combine(_root, "key.pem");
+        var specPath = Path.Combine(_root, "spec.json");
+        var baselinePath = Path.Combine(_root, "baseline.json");
+        var proposalPath = Path.Combine(_root, "proposal.json");
+        var json = HarnessExperimentJsonContext.Default;
+        await File.WriteAllTextAsync(keyPath, key.ExportPkcs8PrivateKeyPem(), Ct);
+        await File.WriteAllTextAsync(specPath, JsonSerializer.Serialize(experiment.Spec, json.HarnessEvaluationSpec), Ct);
+        await File.WriteAllTextAsync(baselinePath, JsonSerializer.Serialize(baseline, json.HarnessBaseline), Ct);
+        await File.WriteAllTextAsync(proposalPath, JsonSerializer.Serialize(proposal, CoreJsonContext.Default.LearningProposal), Ct);
+        var output = new StringWriter();
+        var error = new StringWriter();
+        var exit = await HarnessCommands.RunAsync(["compare", "--spec", specPath, "--baseline", baselinePath,
+            "--candidate", proposalPath, "--proposal", proposal.Id, "--signing-key", keyPath], output, error);
+        Assert.True(exit == 0, error.ToString() + output);
+        var envelope = JsonSerializer.Deserialize(output.ToString(), CoreJsonContext.Default.HarnessComparisonEnvelope)!;
+        Assert.DoesNotContain("Return note keys", output.ToString());
+        Assert.True(HarnessComparison.Verify(envelope, proposal.Id, candidate, manifest, key));
+        Assert.False(HarnessComparison.Verify(envelope, "lp_other", candidate, manifest, key));
+        Assert.False(HarnessComparison.Verify(envelope with { Signature = "invalid" }, proposal.Id, candidate, manifest, key));
+        var forged = HarnessComparison.Seal(envelope.Report with { Verdict = "regressed" }, key);
+        Assert.False(HarnessComparison.Verify(forged, proposal.Id, candidate, manifest, key));
+
+        var config = new GatewayConfig();
+        config.Learning.HarnessEvolutionEnabled = true;
+        config.Learning.HarnessCandidateEvaluation = manifest;
+        config.Learning.HarnessEvaluatorPublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+        config.Memory.Recall = baseline.Recall;
+        var snapshots = Substitute.For<IHarnessSnapshotStore>();
+        snapshots.GetAsync(baseline.Snapshot.Id, Arg.Any<CancellationToken>()).Returns(new ValueTask<HarnessSnapshot?>(baseline.Snapshot));
+        var memory = Substitute.For<IMemoryStore, IMemoryNoteSearch, ISessionSearchStore>();
+        var runtime = Substitute.For<IAgentRuntime>();
+        runtime.CurrentHarnessSnapshotId.Returns(baseline.Snapshot.Id);
+        var store = new FileFeatureStore(_root);
+        await store.SaveProposalAsync(proposal, Ct);
+        var learning = new LearningService(config.Learning, store, store, store, (ISessionSearchStore)memory,
+            NullLogger<LearningService>.Instance, candidateValidation: new HarnessCandidateValidationService(config, memory, snapshots));
+        var events = new RuntimeEventStore(_root, NullLogger<RuntimeEventStore>.Instance);
+        var evidence = new EvidenceBundleService(new FileEvidenceBundleStore(_root), events, NullLogger<EvidenceBundleService>.Instance);
+        var ledger = new GovernanceLedgerService(new FileGovernanceLedgerStore(_root), events, null, NullLogger<GovernanceLedgerService>.Instance);
+        Task<EvidenceBundle?> Import(HarnessComparisonEnvelope signed) => HarnessComparisonImport.ImportAsync(
+            proposal.Id, signed, config.Learning, learning, runtime, evidence, ledger, "operator", Ct);
+        Assert.Null(await Import(envelope with { Signature = null }));
+        Assert.Null(await Import(envelope with { Report = envelope.Report with { EnvironmentDigest = new string('b', 64) } }));
+        var bundle = await Import(envelope);
+        Assert.NotNull(bundle);
+        Assert.Equal(proposal.Id, bundle.LearningProposalId);
+        Assert.Equal(bundle.Id, (await Import(envelope))!.Id);
+        Assert.Single(await evidence.ListAsync(new EvidenceBundleListQuery { LearningProposalId = proposal.Id }, Ct));
+        Assert.Equal(bundle.Id, (await ledger.GetAsync("gov_" + envelope.Digest, Ct))!.EvidenceBundleId);
+        Assert.Equal(LearningProposalStatus.Pending, (await learning.GetAsync(proposal.Id, Ct))!.Status);
+        runtime.CurrentHarnessSnapshotId.Returns("stale");
+        Assert.Null(await Import(envelope));
+    }
+
+    public void Dispose() => Directory.Delete(_root, true);
+}

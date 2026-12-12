@@ -25,6 +25,7 @@ using OpenClaw.Agent;
 using OpenClaw.Agent.Plugins;
 using OpenClaw.Channels;
 using OpenClaw.Core.Abstractions;
+using OpenClaw.Testing;
 using OpenClaw.Core.Memory;
 using OpenClaw.Core.Middleware;
 using OpenClaw.Core.Models;
@@ -3803,6 +3804,53 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         using var payload = await ReadJsonAsync(response);
         Assert.Contains("A valid harness snapshot ID is required", payload.RootElement.GetProperty("error").GetString());
+    }
+
+    [Fact]
+    public async Task HarnessComparison_WhenOperatorPostsSignedReport_ShouldReturnLinkedEvidence()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var experiment = HarnessComparisonTests.CreateRecallExperiment();
+        var snapshot = experiment.Baseline.Snapshot;
+        var snapshots = Substitute.For<IHarnessSnapshotStore>();
+        snapshots.GetAsync(snapshot.Id, Arg.Any<CancellationToken>()).Returns(new ValueTask<HarnessSnapshot?>(snapshot));
+        using var key = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        await using var harness = await CreateHarnessAsync(true, config =>
+        {
+            config.Learning.HarnessEvolutionEnabled = true;
+            config.Learning.HarnessCandidateEvaluation = HarnessExperiment.Manifest(experiment.Spec);
+            config.Learning.HarnessEvaluatorPublicKey = Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
+            config.Memory.Recall = experiment.Baseline.Recall;
+        }, configureServices: (services, _) => services.AddSingleton(snapshots));
+        harness.Runtime.AgentRuntime.CurrentHarnessSnapshotId.Returns(snapshot.Id);
+        await new FileFeatureStore(harness.StoragePath).SaveProposalAsync(experiment.Proposal, ct);
+        var report = await HarnessComparisonRunner.RunAsync(experiment, ct: ct);
+        var signed = HarnessComparison.Seal(report, key);
+        var payload = JsonSerializer.Serialize(signed, CoreJsonContext.Default.HarnessComparisonEnvelope);
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/admin/learning/proposals/{experiment.Proposal.Id}/comparisons")
+        {
+            Content = JsonContent(payload)
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, ct);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        using var evidence = await ReadJsonAsync(response);
+        Assert.Equal(experiment.Proposal.Id, evidence.RootElement.GetProperty("learningProposalId").GetString());
+        Assert.Equal("evb_" + signed.Digest, evidence.RootElement.GetProperty("id").GetString());
+    }
+
+    [Fact]
+    public async Task HarnessComparison_WhenUnauthenticatedOrUntrusted_ShouldRejectImport()
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true, config => config.Learning.HarnessEvolutionEnabled = true);
+        const string path = "/admin/learning/proposals/lp_test/comparisons";
+        var ct = TestContext.Current.CancellationToken;
+        using var unauthenticated = await harness.Client.PostAsync(path, JsonContent("{}"), ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, unauthenticated.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent("""{"digest":"x","digest":"y"}""") };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, ct);
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
     [Fact]

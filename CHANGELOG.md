@@ -4,6 +4,10 @@ All notable changes to this project are tracked in this file.
 
 ## [Unreleased]
 
+### Harness evaluation
+
+- Added isolated baseline and candidate comparisons, scenario prediction verdicts, and signed evidence import for typed harness proposals. See [Harness comparison](docs/HARNESS_COMPARISON.md).
+
 ### Release Engineering
 
 - Standardized the desktop product name as AgentQi Companion while preserving OpenClaw.NET runtime, package, protocol, and storage identities.

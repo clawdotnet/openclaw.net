@@ -27,6 +27,12 @@ namespace OpenClaw.Gateway.Endpoints;
 
 internal static partial class AdminEndpoints
 {
+    private static readonly CoreJsonContext HarnessComparisonJson = new(new JsonSerializerOptions(CoreJsonContext.Default.Options)
+    {
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow
+    });
+
     private static readonly CoreJsonContext HarnessProposalRequestJson = new(new JsonSerializerOptions(CoreJsonContext.Default.Options)
     {
         AllowDuplicateProperties = false
@@ -315,6 +321,34 @@ internal static partial class AdminEndpoints
             return result is null
                 ? Results.NotFound(new MutationResponse { Success = false, Error = "Typed candidate not found." })
                 : Results.Json(result, CoreJsonContext.Default.HarnessCandidateValidationResult);
+        });
+
+        app.MapPost("/admin/learning/proposals/{id}/comparisons", async (HttpContext ctx, string id) =>
+        {
+            var authResult = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: true, endpointScope: "admin.learning.mutate");
+            if (authResult.Failure is not null)
+                return authResult.Failure;
+
+            var auth = authResult.Authorization!;
+            try
+            {
+                var body = await ReadJsonBodyAsync(ctx, HarnessComparisonJson.HarnessComparisonEnvelope, 256 * 1024);
+                if (body.Failure is not null)
+                    return body.Failure;
+                if (body.Value is not null && await HarnessComparisonImport.ImportAsync(id, body.Value,
+                    startup.Config.Learning, learningService, runtime.AgentRuntime, services.EvidenceBundles,
+                    services.GovernanceLedger, EndpointHelpers.GetOperatorActorId(ctx, auth), ctx.RequestAborted) is { } bundle)
+                {
+                    RecordOperatorAudit(ctx, operations, auth, "harness_comparison_import", bundle.Id,
+                        "Imported signed comparison evidence.", success: true, before: null, after: null);
+                    return Results.Json(bundle, CoreJsonContext.Default.EvidenceBundle);
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException)
+            {
+                // Do not echo evaluator key material or malformed report contents.
+            }
+            return Results.BadRequest(new MutationResponse { Success = false, Error = "Invalid or untrusted harness comparison." });
         });
 
         app.MapPost("/admin/learning/proposals/{id}/approve", async (HttpContext ctx, string id) =>

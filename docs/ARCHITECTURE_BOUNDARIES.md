@@ -61,6 +61,10 @@ Gateway responsibilities include:
 
 The gateway can compose optional surfaces, but it should not hide unsupported runtime modes or silently load extensions that require a different compatibility lane.
 
+## Harness comparison
+
+Core owns the portable report, deterministic verdict and attestation checks. `OpenClaw.Testing` owns isolated runtime fixtures, budgets and post-run oracles. The CLI supplies evaluator inputs and optional signing credentials. The Gateway verifies reports and records linked evidence without running the evaluator. See [Harness comparison](HARNESS_COMPARISON.md).
+
 ## Optional Extension Surfaces
 
 Optional surfaces should be explicit, documented, and isolated from the core path when they add provider, adapter, plugin, or deployment-specific weight.
