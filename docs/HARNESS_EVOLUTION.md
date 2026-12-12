@@ -140,6 +140,10 @@ A proposal normally carries one edit. To combine one recall edit and one skill e
 
 The Gateway saves the canonical payload, its digest, and the evaluation spec digest with the proposal. The candidate-validation endpoint rechecks these bindings against the current Gateway and returns `isValid` with a list of issues. When updating a managed skill, its existing `SKILL.md` must be at most 64,000 characters and still match the loaded skill name, description, and instructions. Reload the skill and create a candidate against the new snapshot if the file has changed. For legacy narrative proposals the endpoint returns HTTP 404. Validation checks the declared scenario manifest. Use the [comparison workflow](HARNESS_COMPARISON.md) to generate the manifest, evaluate predictions and import signed evidence. All proposals continue through manual review.
 
+## Independent recall evaluation
+
+Use the [sealed recall protocol](SEALED_RECALL.md) to pilot an ordinary memory limit edit and freeze one candidate before opening a private holdout. The evidence remains with the evaluator. Approval stays manual.
+
 ## Risk And Validation
 
 Risk defaults are conservative:
