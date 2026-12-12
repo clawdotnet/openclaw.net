@@ -1262,6 +1262,8 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(List<SessionSearchHit>))]
 [JsonSerializable(typeof(SessionSearchResult))]
 [JsonSerializable(typeof(LearningConfig))]
+[JsonSerializable(typeof(HarnessAnalysisRequest))]
+[JsonSerializable(typeof(HarnessLesson))]
 [JsonSerializable(typeof(HarnessApplyRequest))]
 [JsonSerializable(typeof(LearningProposal))]
 [JsonSerializable(typeof(List<LearningProposal>))]

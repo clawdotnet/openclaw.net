@@ -2733,14 +2733,7 @@ public sealed partial class GatewayAdminEndpointTests
     [Fact]
     public async Task HarnessArchive_WhenOperatorCapturesAndAddsFeedback_ShouldExposeASeparatedPrivateRun()
     {
-        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true, configureServices: (services, config) =>
-        {
-            services.AddSingleton(_ => new HarnessEvidenceArchiveStore(Path.Join(config.Memory.StoragePath, "harness-archive")));
-            services.AddSingleton<IHarnessSnapshotStore>(_ => new FileHarnessSnapshotStore(Path.Join(config.Memory.StoragePath, "harness-snapshots")));
-            services.AddSingleton(_ => new ToolAuditLog(null));
-            services.AddSingleton<IRedactionPipeline>(_ => new RedactionPipeline([new BaselineSecretRedactor()]));
-            services.AddSingleton<HarnessEvidenceArchiveService>();
-        });
+        await using var harness = await CreateArchiveHarnessAsync(analyzer: false);
         var ct = TestContext.Current.CancellationToken;
         var session = await harness.Runtime.SessionManager.GetOrCreateByIdAsync("archive-session", "web", "operator", ct);
         var turnId = new string('a', 32);
@@ -2788,6 +2781,40 @@ public sealed partial class GatewayAdminEndpointTests
         var indexJson = await indexResponse.Content.ReadAsStringAsync(ct);
         Assert.Contains(manifest.Id, indexJson);
         Assert.DoesNotContain("Archived prompt", indexJson);
+    }
+
+    private static Task<GatewayTestHarness> CreateArchiveHarnessAsync(bool analyzer)
+    {
+        return CreateHarnessAsync(nonLoopbackBind: true, configureServices: (services, config) =>
+        {
+            config.Learning.HarnessAnalyzerEnabled = analyzer;
+            services.AddSingleton(_ => new HarnessEvidenceArchiveStore(Path.Join(config.Memory.StoragePath, "harness-archive")));
+            services.AddSingleton<IHarnessSnapshotStore>(_ => new FileHarnessSnapshotStore(Path.Join(config.Memory.StoragePath, "harness-snapshots")));
+            services.AddSingleton(_ => new ToolAuditLog(null));
+            services.AddSingleton<IRedactionPipeline>(_ => new RedactionPipeline([new BaselineSecretRedactor()]));
+            services.AddSingleton<HarnessEvidenceArchiveService>();
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HarnessArchive_WhenAnalyzing_ShouldRequireOptInCsrfAndStrictScope(bool enabled)
+    {
+        await using var harness = await CreateArchiveHarnessAsync(enabled);
+        const string route = "/admin/harness/archive/analyze";
+        const string json = """{"sessionId":"scope","scenarioId":"fix","runIds":[],"path":"oracle"}""";
+        var ct = TestContext.Current.CancellationToken;
+        var (cookie, csrf) = await LoginAsync(harness.Client, harness.AuthToken);
+        using var noCsrf = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent(json) };
+        noCsrf.Headers.Add("Cookie", cookie);
+        using var denied = await harness.Client.SendAsync(noCsrf, ct);
+        Assert.Equal(enabled ? HttpStatusCode.Unauthorized : HttpStatusCode.MethodNotAllowed, denied.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent(json) };
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(BrowserSessionAuthService.CsrfHeaderName, csrf);
+        using var response = await harness.Client.SendAsync(request, ct);
+        Assert.Equal(enabled ? HttpStatusCode.BadRequest : HttpStatusCode.MethodNotAllowed, response.StatusCode);
     }
 
     [Fact]

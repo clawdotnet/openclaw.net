@@ -177,4 +177,8 @@
   <Target Name="ValidateNacosAdapterSelection" BeforeTargets="PrepareForBuild" Condition="'$(OpenClawEnableNacosEvents)' == 'true'">
     <Error Condition="'$(OpenClawEnableNacos)' != 'true'" Text="Nacos events require OpenClawEnableNacos=true." />
   </Target>
+  <ItemGroup>
+    <Compile Include="../Shared/OfflineWorkerSandbox.cs" Link="OfflineWorkerSandbox.cs" />
+    <Compile Include="../Shared/HarnessDiagnosis.cs" Link="HarnessDiagnosis.cs" />
+  </ItemGroup>
 </Project>

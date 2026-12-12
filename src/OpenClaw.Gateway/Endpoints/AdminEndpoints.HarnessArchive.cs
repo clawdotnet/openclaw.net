@@ -44,6 +44,49 @@ internal static partial class AdminEndpoints
             });
         });
 
+        if (startup.Config.Learning.HarnessAnalyzerEnabled)
+        {
+            app.MapPost("/admin/harness/archive/analyze", async (HttpContext ctx) =>
+            {
+                var auth = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: true, endpointScope: scope);
+                if (auth.Failure is not null)
+                    return auth.Failure;
+                if (!EndpointHelpers.IsRoleAllowed(auth.Authorization!.Role, "admin.learning.mutate", out _))
+                    return ArchiveFailure(StatusCodes.Status403Forbidden, "Diagnosis requires learning mutation access.");
+
+                return await ExecuteArchiveRequestAsync(ctx, async () =>
+                {
+                    var body = await ReadJsonBodyAsync(ctx, HarnessComparisonJson.HarnessAnalysisRequest, maxBytes: 4096);
+                    if (body.Failure is not null)
+                        return body.Failure;
+                    if (body.Value is null)
+                        return ArchiveFailure(StatusCodes.Status400BadRequest, "Missing diagnosis scope.");
+                    if (ctx.RequestServices.GetService<HarnessLessonService>() is not { } analyzer)
+                        return ArchiveFailure(StatusCodes.Status503ServiceUnavailable, "Isolated analyzer unavailable.");
+                    try
+                    {
+                        var proposal = await analyzer.AnalyzeAsync(body.Value, services.Runtime.AgentRuntime, ctx.RequestAborted);
+                        RecordOperatorAudit(ctx, operations, auth.Authorization!, "harness_analyze", proposal?.Id ?? "none",
+                            "Analyzed scoped read failures.", success: true, before: null, after: null);
+                        return proposal is null ? Results.NoContent() : Results.Json(proposal, CoreJsonContext.Default.LearningProposal);
+                    }
+                    catch (HarnessDeploymentConflictException ex)
+                    {
+                        return ArchiveFailure(StatusCodes.Status409Conflict, ex.Message);
+                    }
+                    catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+                    {
+                        return ArchiveFailure(StatusCodes.Status400BadRequest, "The proposed lesson could not be validated.");
+                    }
+                    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or PlatformNotSupportedException ||
+                        ex is OperationCanceledException && !ctx.RequestAborted.IsCancellationRequested)
+                    {
+                        return ArchiveFailure(StatusCodes.Status503ServiceUnavailable, "Isolated analyzer unavailable.");
+                    }
+                });
+            });
+        }
+
         app.MapPost("/admin/harness/archive", async (HttpContext ctx) =>
         {
             var auth = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: true, endpointScope: scope);

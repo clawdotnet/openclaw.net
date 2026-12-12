@@ -85,7 +85,7 @@ public static class SkillLoader
             eligible.Add(skill);
         }
 
-        if (config.DeployedSkill is { } deployed)
+        if (config.DeployedSkill is { } deployed && config.InactiveLesson() is null)
         {
             var index = eligible.FindIndex(s => string.Equals(s.Name, deployed.Name, StringComparison.OrdinalIgnoreCase));
             if (index < 0)

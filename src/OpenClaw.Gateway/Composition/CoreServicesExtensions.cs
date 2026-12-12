@@ -116,6 +116,8 @@ internal static class CoreServicesExtensions
                         servedRoots: servedRoots);
                 });
                 services.AddSingleton<HarnessEvidenceArchiveService>();
+                if (config.Learning.HarnessAnalyzerEnabled)
+                    services.AddSingleton<HarnessLessonService>();
                 services.AddHostedService<HarnessEvidenceRetentionWorker>();
             }
         }
