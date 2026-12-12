@@ -33,6 +33,8 @@ The session retains up to 128 terminal attribution records. `stable` means the o
 
 The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them, and trajectory exports do not include turn IDs, invocation IDs, or terminal attribution statuses. Other authorized session, usage, and diagnostic views may expose the correlation IDs carried by their underlying records. A failed definition reload leaves subsequent attribution incomplete and logs a warning until the next successful capture; it does not reuse an ID for a potentially changed definition.
 
+Enable the optional [harness evidence archive](HARNESS_EVIDENCE_ARCHIVE.md) to retain a private, joined copy of evidence for a turn and inspect gaps in its capture.
+
 ## Private storage
 
 The Gateway writes manifests asynchronously under `Memory.StoragePath/harness-snapshots/`. A full queue or a failed save leaves the ID unresolved until a later publication succeeds. Turns can complete while writes are pending or the store is unavailable.

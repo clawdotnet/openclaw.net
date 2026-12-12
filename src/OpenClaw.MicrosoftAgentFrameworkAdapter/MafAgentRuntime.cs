@@ -150,7 +150,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
         if (context.HarnessSnapshotSink is { } snapshotSink)
         {
-            _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger);
+            _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger, context.Config.Learning.HarnessEvidenceArchiveEnabled);
             _harnessHooks = context.Hooks;
             _harnessSettings = new HarnessSnapshotSettings
             {
@@ -182,12 +182,20 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
     public CircuitState CircuitBreakerState => _llmExecutionService.DefaultCircuitState;
 
-    public string? CurrentHarnessSnapshotId => _harnessIdentity?.CurrentSnapshotId;
+    public string? CurrentHarnessSnapshotId
+    {
+        get
+        {
+            RetireInactiveLesson();
+            return _harnessIdentity?.CurrentSnapshotId;
+        }
+    }
 
     public IReadOnlyList<string> LoadedSkillNames
     {
         get
         {
+            RetireInactiveLesson();
             lock (_skillGate)
             {
                 return _loadedSkillNames;
@@ -199,6 +207,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
     {
         get
         {
+            RetireInactiveLesson();
             lock (_skillGate)
             {
                 return _loadedSkills;
@@ -306,15 +315,18 @@ public sealed class MafAgentRuntime : IAgentRuntime
         using var activity = _telemetry.StartRunActivity("Agent.Maf.RunAsync", session, _runtimeState);
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        RetireInactiveLesson();
+        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
 
         _metrics.IncrementRequests();
         _logger?.LogInformation(
@@ -351,6 +363,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             AgentSession mafSession = await _sessionStateStore.LoadAsync(agent, session, sidecarHistoryHash, ct);
             var toolInvocations = new List<ToolInvocation>();
 
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 Role = "user",
@@ -360,7 +373,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             });
 
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, turnCtx.CorrelationId, turnCtx.HarnessTurnId);
+                await CompactHistoryAsync(session, ct, turnCtx.CorrelationId, turnCtx);
             else
                 TrimHistory(session);
 
@@ -408,6 +421,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 // Record tool invocations and assistant response
                 if (toolInvocations.Count > 0)
                 {
+                    turnCtx.RecordHarnessHistory();
                     session.History.Add(new ChatTurn
                     {
                         HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -418,6 +432,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     });
                 }
 
+                turnCtx.RecordHarnessHistory();
                 session.History.Add(new ChatTurn
                 {
                     HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -546,15 +561,18 @@ public sealed class MafAgentRuntime : IAgentRuntime
         using var activity = _telemetry.StartRunActivity("Agent.Maf.RunStreamingAsync", session, _runtimeState);
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        RetireInactiveLesson();
+        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = resolvedCorrelationId,
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
 
         _metrics.IncrementRequests();
         _logger?.LogInformation(
@@ -594,6 +612,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             ChatClientAgent agent = CreateAgent(session, userMessage);
             AgentSession mafSession = await _sessionStateStore.LoadAsync(agent, session, sidecarHistoryHash, ct);
 
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 Role = "user",
@@ -603,7 +622,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             });
 
             if (_enableCompaction)
-                await CompactHistoryAsync(session, ct, turnCtx.CorrelationId, turnCtx.HarnessTurnId);
+                await CompactHistoryAsync(session, ct, turnCtx.CorrelationId, turnCtx);
             else
                 TrimHistory(session);
 
@@ -784,6 +803,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
             if (toolInvocations.Count > 0)
             {
+                turnCtx.RecordHarnessHistory();
                 session.History.Add(new ChatTurn
                 {
                     HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -794,6 +814,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 });
             }
 
+            turnCtx.RecordHarnessHistory();
             session.History.Add(new ChatTurn
             {
                 HarnessSnapshotId = turnCtx.HarnessSnapshotId,
@@ -883,6 +904,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
     private string GetSystemPrompt(Session session, string? userMessage = null)
     {
+        RetireInactiveLesson();
         if (_toolExecutor.GetAudienceProfile(session) is { IncludePrivateContext: false })
         {
             var publicPrompt = AgentSystemPromptBuilder.ApplyResponseMode(
@@ -1223,9 +1245,10 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
+        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
         var turnCtx = new TurnContext
         {
+            HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
             HarnessSnapshotId = attribution?.SnapshotId,
             HarnessTurnId = attribution?.Id,
             CorrelationId = ReferenceEquals(callerExecution?.Session, session)
@@ -1233,6 +1256,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             SessionId = session.Id,
             ChannelId = session.ChannelId
         };
+        attribution?.AttachContext(turnCtx);
 
         using var executionScope = AgentExecutionContextScope.Push(new AgentExecutionContext
         {
@@ -3633,7 +3657,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
         }
     }
 
-    private async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId, string? parentTurnId)
+    private async Task CompactHistoryAsync(Session session, CancellationToken ct, string? correlationId, TurnContext? parentContext)
     {
         if (session.History.Count <= _compactionThreshold)
         {
@@ -3675,15 +3699,17 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 new(ChatRole.User, conversationText.ToString())
             };
 
-            using var attribution = _harnessIdentity?.Begin(session, "compaction", parentTurnId);
+            using var attribution = _harnessIdentity?.Begin(session, "compaction", ct, parentContext);
             var summaryTurnContext = new TurnContext
             {
+                HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
                 HarnessSnapshotId = attribution?.SnapshotId,
                 HarnessTurnId = attribution?.Id,
                 CorrelationId = ResolveCorrelationId(correlationId),
                 SessionId = session.Id,
                 ChannelId = session.ChannelId
             };
+            attribution?.AttachContext(summaryTurnContext);
 
             var sw = Stopwatch.StartNew();
             var execution = await _llmExecutionService.GetResponseAsync(
@@ -3706,6 +3732,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
             _metrics?.IncrementMemoryCompactions();
             session.History.RemoveRange(0, toSummarizeCount);
+            summaryTurnContext.RecordHarnessHistory();
             session.History.Insert(0, new ChatTurn
             {
                 HarnessSnapshotId = summaryTurnContext.HarnessSnapshotId,
@@ -3764,6 +3791,14 @@ public sealed class MafAgentRuntime : IAgentRuntime
             _harnessHooks!.Select(static hook => hook.GetType().FullName ?? hook.GetType().Name).ToArray(),
             _harnessSettings!);
 
+    private void RetireInactiveLesson()
+    {
+        if (_skillsConfig?.InactiveLesson() is not { } expired || !_loadedSkills.Contains(expired))
+            return;
+        // Rebuild from the current catalog under the same generation lock as ordinary reloads.
+        _harnessIdentity?.Update(() => ApplySkillsCore(_loadedSkills), CaptureHarnessDefinition);
+    }
+
     private void ApplySkills(IReadOnlyList<SkillDefinition> skills)
     {
         if (_harnessIdentity is { } capture)
@@ -3776,6 +3811,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
     {
         lock (_skillGate)
         {
+            if (_skillsConfig?.InactiveLesson() is { } expired)
+                skills = skills.Where(s => !ReferenceEquals(s, expired)).ToArray();
             var promptVisibleSkills = _metaSkillsEnabled
                 ? skills
                 : skills.Where(static skill => skill.Kind != SkillKind.Meta).ToArray();
@@ -3839,6 +3876,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             CorrelationId = turnContext.CorrelationId,
             HarnessSnapshotId = turnContext.HarnessSnapshotId,
             HarnessTurnId = turnContext.HarnessTurnId,
+            HarnessCallOrdinal = turnContext.NextHarnessUsageOrdinal(),
             SessionId = session.Id,
             ChannelId = session.ChannelId,
             ProviderId = execution.ProviderId,

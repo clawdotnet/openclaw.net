@@ -5,6 +5,7 @@
     <Platform Name="x86" />
   </Configurations>
   <Folder Name="/eng/">
+    <Project Path="eng/OpenClaw.HarnessAnalyzer/OpenClaw.HarnessAnalyzer.csproj" />
     <Project Path="eng/OpenClaw.RecallWorker/OpenClaw.RecallWorker.csproj" />
   </Folder>
   <Folder Name="/eng/nacos-live/">

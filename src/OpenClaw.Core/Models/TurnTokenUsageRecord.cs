@@ -8,6 +8,8 @@ public sealed record TurnTokenUsageRecord
     public string? HarnessSnapshotId { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? HarnessTurnId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? HarnessCallOrdinal { get; init; }
     public string? CorrelationId { get; init; }
     public required string SessionId { get; init; }
     public required string ChannelId { get; init; }

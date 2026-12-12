@@ -11,6 +11,11 @@ public sealed class SkillsConfig
 {
     // Installed once before the Gateway starts serving turns. Never bound from configuration.
     internal SkillDefinition? DeployedSkill;
+    internal Func<bool>? LessonIsValid;
+
+    // A lesson can lose eligibility between a catalog reload and selection.
+    public SkillDefinition? InactiveLesson()
+        => LessonIsValid is { } valid && !valid() ? DeployedSkill : null;
 
     /// <summary>Master toggle for the skills system.</summary>
     public bool Enabled { get; set; } = true;

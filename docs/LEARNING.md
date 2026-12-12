@@ -1,5 +1,7 @@
 # Learning Proposals
 
+[Diagnosing repeated read failures](HARNESS_LESSONS.md) explains how to request a scoped proposal, review contrary evidence and withdraw a lesson.
+
 OpenClaw.NET uses Learning Proposals to turn repeated operator behavior into reviewable suggestions. The learning loop is intentionally review-first: it can create proposals, metadata, previews, and audit feedback, but durable behavior changes only after an operator approves them.
 
 Learning proposals are designed for:
@@ -95,6 +97,8 @@ Feedback events include changed fields, before/after quality scores when known, 
 ## Harness identity capture
 
 Set `OpenClaw:Learning:HarnessIdentityEnabled` to `true` to record harness definition IDs and turn attribution with Gateway runs. The setting defaults to `false`. The capture provides evidence for future harness proposals and runs independently of the proposal queue. See [Harness snapshot identity](HARNESS_IDENTITY.md) for coverage and storage.
+
+Set `OpenClaw:Learning:HarnessEvidenceArchiveEnabled` to `true` alongside harness identity capture to enable the [private evidence archive](HARNESS_EVIDENCE_ARCHIVE.md). Both flags default to false.
 
 ## Comparison evidence
 

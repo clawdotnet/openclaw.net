@@ -291,6 +291,27 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenEvidenceCaptureEnabled_ShouldCountRetainedRecordsAndNumberUsage(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider { RequestTool = true }, maf, enabled: true, evidence: true);
+        var session = NewSession();
+
+        Assert.Equal("done", await runtime.RunAsync(session, "look it up", Ct));
+
+        var evidence = Assert.IsType<HarnessEvidenceCounts>(Assert.Single(session.HarnessTurnAttributions!).Evidence);
+        Assert.Equal(session.History.Count, evidence.History);
+        Assert.Equal(2, evidence.Usage);
+        Assert.Equal(1, evidence.ToolAudits);
+        Assert.False(evidence.CancellationObserved);
+        Assert.True(evidence.ModelTimeMs >= 0);
+        Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
+        Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -320,21 +341,47 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(4, Assert.Single(_usage.Snapshot()).InputTokens);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenLessonExpiredBeforeTurn_ShouldAttributeOnlyTheRemainingCatalog(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var lesson = new SkillDefinition
+        {
+            Name = "lesson-recovery-read-file-timeout", Description = "When read_file times out",
+            Instructions = "Narrow the read.", Location = "/managed/lesson", Source = SkillSource.Managed
+        };
+        var valid = true;
+        var skills = new SkillsConfig { DeployedSkill = lesson, LessonIsValid = () => valid };
+        var runtime = CreateRuntime(services, new Provider(), maf, enabled: true, initialSkills: [lesson], skillsConfig: skills);
+        var before = runtime.CurrentHarnessSnapshotId;
+        Assert.Single(runtime.LoadedSkills);
+        valid = false;
+        var session = NewSession();
+        Assert.Equal("done", await runtime.RunAsync(session, "look it up", Ct));
+        var turn = Assert.Single(session.HarnessTurnAttributions!);
+        Assert.Equal(HarnessTurnAttributionStatuses.Stable, turn.Status);
+        Assert.Empty(runtime.LoadedSkills);
+        Assert.NotEqual(before, turn.HarnessSnapshotId);
+        Assert.Equal(runtime.CurrentHarnessSnapshotId, turn.HarnessSnapshotId);
+    }
+
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
-        IReadOnlyList<SkillDefinition>? initialSkills = null)
+        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, SkillsConfig? skillsConfig = null)
     {
         var client = Substitute.For<IChatClient>();
         var memory = new FileMemoryStore(_storage, 4);
         var config = new GatewayConfig
         {
             Llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
-            Learning = new LearningConfig { HarnessIdentityEnabled = enabled },
+            Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
             {
                 StoragePath = _storage, EnableCompaction = compact, CompactionThreshold = 4, CompactionKeepRecent = 2
             },
-            Skills = new SkillsConfig { Load = new SkillLoadConfig { IncludeBundled = false, IncludeManaged = false } }
+            Skills = skillsConfig ?? new SkillsConfig { Load = new SkillLoadConfig { IncludeBundled = false, IncludeManaged = false } }
         };
         tools ??= [new TestTool("initial")];
         var skills = initialSkills ?? (skillWorkspace is null
@@ -346,7 +393,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             return new AgentRuntime(client, tools, memory, config.Llm, maxHistoryTurns: 20, providerUsage: _usage,
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
-                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2);
+                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config);
         }
 
         var options = Options.Create(new MafOptions { EnableStreaming = true });

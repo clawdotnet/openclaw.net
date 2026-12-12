@@ -1,5 +1,7 @@
 # Harness Evolution Proposals
 
+The [optional analyzer](HARNESS_LESSONS.md) can propose a managed lesson from selected archived tool failures. Lessons require signed comparison evidence and expire automatically.
+
 OpenClaw.NET can propose improvements to its own harness, but durable runtime behavior remains review-first.
 
 A Harness Evolution Proposal is a `learning_proposal` with kind `harness_change`. It describes a possible change to policies, routing, memory retrieval, verification rules, context budgets, pulse behavior, tool governance, or related harness behavior. Operators approve or reject the proposal. Approval records a review decision. Runtime changes require a separate operator action.

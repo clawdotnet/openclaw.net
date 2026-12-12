@@ -1,0 +1,206 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using OpenClaw.Agent;
+using OpenClaw.Core.Features;
+using OpenClaw.Core.Models;
+using OpenClaw.Diagnosis;
+using OpenClaw.Isolation;
+
+namespace OpenClaw.Gateway;
+
+/// <summary>Only this trusted side resolves archive IDs, evidence, the active base and the review queue.</summary>
+internal sealed class HarnessLessonService(
+    GatewayConfig config, HarnessEvidenceArchiveStore archive, HarnessCandidateValidationService validation,
+    LearningService learning, EvidenceBundleService evidence, GovernanceLedgerService ledger, TimeProvider? clock = null)
+{
+    private static readonly SemaphoreSlim AnalysisGate = new(1, 1);
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+    private const int MaxRuns = 8;
+    internal Func<string, DiagnosisInput, CancellationToken, Task<string?>> Worker { get; init; } = RunWorkerAsync;
+
+    internal async Task<LearningProposal?> AnalyzeAsync(HarnessAnalysisRequest scope, IAgentRuntime runtime, CancellationToken ct)
+    {
+        if (!config.Learning.HarnessAnalyzerEnabled || config.Learning.HarnessAnalyzerDirectory is not { Length: > 0 } directory)
+            throw Conflict();
+        if (!await AnalysisGate.WaitAsync(0, ct))
+            throw new HarnessDeploymentConflictException("A diagnosis is already in progress.");
+        try
+        {
+            var (input, manifests) = await ResolveAsync(scope, runtime, ct);
+            var candidate = await Worker(directory, input, ct);
+            var diagnosis = HarnessDiagnosis.Analyze(input);
+            if (diagnosis is null && candidate is null)
+                return null;
+            if (diagnosis is null || candidate != Serialize(diagnosis.Candidate))
+                throw Conflict();
+
+            var lesson = Describe(input, manifests, diagnosis);
+            return await learning.CreateHarnessChangeProposalAsync(new HarnessEvolutionProposalCreateRequest
+            {
+                ActorId = "operator:harness-analyzer", Component = HarnessEvolutionComponents.Skills,
+                ChangeType = "read_recovery_lesson", ApplyMode = HarnessEvolutionApplyModes.SkillUpdate,
+                Title = lesson.Cue, FailureMode = $"Repeated {diagnosis.Tool} {diagnosis.Outcome} in distinct turns.",
+                ProposedChange = diagnosis.Guidance, PredictedImprovement = $"Pass {scope.ScenarioId} after loading the lesson.",
+                FalsificationTests = [scope.ScenarioId], InvariantsToPreserve = ["Respect denials and approval requirements."],
+                RequiresRegression = true, RegressionCategories = ["tools"], RollbackPlan = "Withdraw the managed lesson.",
+                Candidate = diagnosis.Candidate, SourceSessionIds = [scope.SessionId]
+            }, ct, runtime, lesson);
+        }
+        finally
+        {
+            AnalysisGate.Release();
+        }
+    }
+
+    internal static async Task<string?> RunWorkerAsync(string directory, DiagnosisInput input, CancellationToken ct)
+    {
+        using var sandbox = new OfflineWorkerSandbox(directory, "OpenClaw.HarnessAnalyzer");
+        var output = (await sandbox.RunAsync(JsonSerializer.Serialize(input, DiagnosisJson.Default.DiagnosisInput), ct)).Trim();
+        return output == "null" ? null : output;
+    }
+
+    private static string Serialize(HarnessCandidateRequest candidate) =>
+        JsonSerializer.Serialize(candidate, CoreJsonContext.Default.HarnessCandidateRequest);
+
+    private async Task<(DiagnosisInput Input, HarnessEvidenceManifest[] Manifests)> ResolveAsync(
+        HarnessAnalysisRequest scope, IAgentRuntime runtime, CancellationToken ct)
+    {
+        if (config.Learning is not { Enabled: true, HarnessAnalyzerEnabled: true, HarnessIdentityEnabled: true,
+                HarnessEvolutionEnabled: true, HarnessEvidenceArchiveEnabled: true,
+                HarnessCandidateEvaluation: { Id: { Length: > 0 } specId } spec } ||
+            runtime.CurrentHarnessSnapshotId is not { } snapshotId || string.IsNullOrWhiteSpace(scope.SessionId) ||
+            !spec.ScenarioIds.Contains(scope.ScenarioId, StringComparer.Ordinal) ||
+            scope.RunIds is not { Length: >= 2 and <= MaxRuns } ||
+            scope.RunIds.Any(id => !HarnessEvidenceArchiveStore.IsId(id)) ||
+            scope.RunIds.Distinct(StringComparer.Ordinal).Count() != scope.RunIds.Length ||
+            await validation.LoadSnapshotAsync(snapshotId, ct) is not { } snapshot)
+            throw Conflict();
+
+        var allowed = scope.RunIds.ToHashSet(StringComparer.Ordinal);
+        var manifests = (await archive.ListAsync(ct)).Where(m => allowed.Contains(m.Id) && m.SessionId == scope.SessionId &&
+            m.EvidenceComplete && m.HarnessSnapshotId == snapshotId).OrderBy(m => m.Id, StringComparer.Ordinal).ToArray();
+        if (manifests.Length != allowed.Count || manifests.Select(m => m.TurnId).Distinct().Count() != manifests.Length ||
+            manifests.Any(m => Expiry(m) <= _clock.GetUtcNow()))
+            throw Conflict();
+
+        var traces = new List<DiagnosisTrace>();
+        foreach (var manifest in manifests)
+        {
+            var run = await archive.ReadAsync(manifest.Id, ct);
+            if (run is null || run.Manifest.TraceSha256 != manifest.TraceSha256 || !run.Manifest.EvidenceComplete ||
+                run.Manifest.HarnessSnapshotId != snapshotId || run.Manifest.SessionId != scope.SessionId ||
+                run.Manifest.TurnId != manifest.TurnId || !run.Trace.Turns.Any(t => t.TurnId == manifest.TurnId &&
+                    t.Status == HarnessTurnAttributionStatuses.Stable && t.HarnessSnapshotId == snapshotId &&
+                    t.Evidence is { CancellationObserved: false }))
+                throw Conflict();
+
+            var events = new List<DiagnosisEvent>();
+            var calls = run.Trace.History.Where(h => h.Turn.HarnessTurnId == manifest.TurnId)
+                .SelectMany(h => h.Turn.ToolCalls ?? []).ToArray();
+            foreach (var audit in run.Trace.ToolAudits.Where(a => a.TurnId == manifest.TurnId))
+            {
+                if (!HarnessDiagnosis.Supported(audit.ToolName))
+                    continue;
+                if (events.Count >= 128 || audit.AuditOrdinal is null || audit.HarnessSnapshotId != snapshotId ||
+                    !snapshot.Inputs.Any(i => i.Kind == HarnessSnapshotInputKinds.Tool && i.Name == audit.ToolName) ||
+                    !calls.Any(c => c.HarnessInvocationId == audit.InvocationId && c.HarnessAuditOrdinal == audit.AuditOrdinal &&
+                        c.HarnessTurnId == manifest.TurnId && c.HarnessSnapshotId == snapshotId && c.ToolName == audit.ToolName &&
+                        c.ResultStatus == (audit.Failed ? ToolResultStatuses.Failed : ToolResultStatuses.Completed) &&
+                        (c.FailureCode == ToolFailureCodes.Timeout) == audit.TimedOut))
+                    throw Conflict();
+                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" : "completed"));
+            }
+            traces.Add(new(traces.Count, events.ToArray()));
+        }
+        return (new(snapshotId, specId, scope.ScenarioId, traces.ToArray()), manifests);
+    }
+
+    private static DateTimeOffset Expiry(HarnessEvidenceManifest manifest)
+    {
+        var limit = manifest.CapturedAtUtc.AddDays(7);
+        return limit < manifest.ExpiresAtUtc ? limit : manifest.ExpiresAtUtc;
+    }
+
+    private HarnessLesson Describe(DiagnosisInput input, HarnessEvidenceManifest[] manifests, ReadDiagnosis diagnosis)
+    {
+        var expires = manifests.Min(Expiry);
+        if (expires <= _clock.GetUtcNow())
+            throw Conflict();
+        return new(diagnosis.Cue, diagnosis.Guidance, $"Only after {diagnosis.Tool} reports {diagnosis.Outcome}.",
+            HarnessDiagnosis.Version, input.SnapshotId, config.Learning.HarnessCandidateEvaluation!.EvaluatorVersion!,
+            input.ScenarioId, expires, "Reanalyze fresh independent turns, repeat comparison and obtain new review.",
+            manifests.Select((m, i) => new HarnessLessonSource(m.Id, m.TraceSha256,
+                diagnosis.Supporting.Contains(i), diagnosis.Contrary.Contains(i))).ToArray(),
+            [], []);
+    }
+
+    internal static bool Supports(HarnessComparisonReport report, HarnessLesson lesson) =>
+        report.Verdict == "improved" && report.Scenarios.All(s => s.Candidate.Outcome is "pass" or "compatible") &&
+        report.Scenarios.Any(s => s.ScenarioId == lesson.ScenarioId && s.Track == "fresh" &&
+            s.Prediction == "observed" && s.Baseline.Outcome == "fail" && s.Candidate.Outcome == "pass");
+
+    internal async Task VerifyAsync(LearningProposal proposal, HarnessApplyRequest approval,
+        IAgentRuntime runtime, ECDsa verifier, CancellationToken ct)
+    {
+        var lesson = proposal.HarnessEvolution!.Lesson!;
+        var candidate = proposal.HarnessEvolution.Candidate!;
+        if (proposal.SourceSessionIds is not [{ } session] || lesson.Sources is null ||
+            lesson.SupportingExperimentIds is not { Length: > 0 and <= 32 } ||
+            !lesson.SupportingExperimentIds.Contains(approval.EvaluationDigest, StringComparer.Ordinal) ||
+            lesson.ContraryExperimentIds is not { Length: 0 })
+            throw Conflict();
+        DiagnosisInput input;
+        HarnessEvidenceManifest[] manifests;
+        try
+        {
+            (input, manifests) = await ResolveAsync(new(session, lesson.Sources.Select(m => m.RunId).ToArray(),
+                lesson.ScenarioId), runtime, ct);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
+        {
+            throw Conflict();
+        }
+        var diagnosis = HarnessDiagnosis.Analyze(input) ?? throw Conflict();
+        var expected = Describe(input, manifests, diagnosis) with { SupportingExperimentIds = lesson.SupportingExperimentIds };
+        if (Serialize(diagnosis.Candidate) != Serialize(candidate.Payload) ||
+            JsonSerializer.Serialize(lesson, CoreJsonContext.Default.HarnessLesson) !=
+            JsonSerializer.Serialize(expected, CoreJsonContext.Default.HarnessLesson))
+            throw Conflict();
+
+        // Recompute from the complete set of signed imports. A retry after a partial import cannot hide a loss.
+        var imports = await evidence.ListAsync(new()
+        {
+            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = 33
+        }, ct);
+        if (imports.Count != lesson.SupportingExperimentIds.Length)
+            throw Conflict();
+        foreach (var bundle in imports)
+        {
+            if (bundle.Items is not [{ RedactedPayload: { } raw }] ||
+                JsonSerializer.Deserialize(raw, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } signed ||
+                bundle.Id != "evb_" + signed.Digest || !lesson.SupportingExperimentIds.Contains(signed.Digest, StringComparer.Ordinal) ||
+                !HarnessComparison.Verify(signed, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier) ||
+                !Supports(signed.Report, lesson) ||
+                await ledger.GetAsync("gov_" + signed.Digest, ct) is not { Status: "active", Decision: "approved",
+                    ActionType: "harness_comparison_import" } decision ||
+                decision.EvidenceBundleId != bundle.Id || decision.LearningProposalId != proposal.Id)
+                throw Conflict();
+        }
+    }
+
+    internal Func<bool> Watch(HarnessLesson lesson, string applyLedgerId)
+    {
+        var decisions = lesson.SupportingExperimentIds.Select(d => "gov_" + d).Append(applyLedgerId)
+            .ToHashSet(StringComparer.Ordinal);
+        var revoked = false;
+        ledger.Revoked += id =>
+        {
+            if (decisions.Contains(id))
+                Volatile.Write(ref revoked, true);
+        };
+        return () => config.Learning.HarnessAnalyzerEnabled && !Volatile.Read(ref revoked) && _clock.GetUtcNow() < lesson.ExpiresAtUtc;
+    }
+
+    private static HarnessDeploymentConflictException Conflict() =>
+        new("Lesson requires complete, current, matching archive evidence and a verified improvement without contrary experiments.");
+}

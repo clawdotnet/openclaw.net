@@ -13,7 +13,7 @@ using Xunit;
 
 namespace OpenClaw.Tests;
 
-public sealed class HarnessDeploymentTests : IDisposable
+public sealed partial class HarnessDeploymentTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private readonly string _root = Directory.CreateTempSubdirectory("deploy-").FullName;
@@ -58,11 +58,12 @@ public sealed class HarnessDeploymentTests : IDisposable
         _ledger = new GovernanceLedgerService(new FileGovernanceLedgerStore(_root), events, null, NullLogger<GovernanceLedgerService>.Instance);
     }
 
-    private AgentRuntime Start(bool approval = true)
+    private AgentRuntime Start(bool approval = true, HarnessLessonService? lessons = null)
     {
         _config.Skills.DeployedSkill = null;
-        Deployment = new(_config, _learning, _validation, _evidence, _ledger);
-        return new AgentRuntime(Substitute.For<IChatClient>(), [], _memory, _config.Llm, 10,
+        _config.Skills.LessonIsValid = null;
+        Deployment = new(_config, _learning, _validation, _evidence, _ledger, lessons: lessons);
+        return new AgentRuntime(Substitute.For<IChatClient>(), lessons is null ? [] : [new ReadFixture()], _memory, _config.Llm, 10,
             SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance), skillsConfig: _config.Skills,
             requireToolApproval: approval, recall: Deployment.RuntimeConfig.Memory.Recall, harnessSnapshotSink: _sink);
     }
@@ -81,16 +82,21 @@ public sealed class HarnessDeploymentTests : IDisposable
     private async Task<(string Id, HarnessApplyRequest Approval)> PrepareAsync(IAgentRuntime runtime)
     {
         var proposal = await _learning.CreateHarnessChangeProposalAsync(Request(runtime, Skill), Ct, runtime);
+        return (proposal.Id, await ImportAsync(runtime, proposal));
+    }
+
+    private async Task<HarnessApplyRequest> ImportAsync(IAgentRuntime runtime, LearningProposal proposal, bool improved = true)
+    {
         var candidate = proposal.HarnessEvolution!.Candidate!;
         var id = runtime.CurrentHarnessSnapshotId!;
         var before = new HarnessObservation("fail", 1, 1, 1, 1, 0, "fixture", id);
-        var pair = HarnessComparison.Pair(candidate.Payload, "fix", "fresh", before, before with { Outcome = "pass" });
+        var pair = HarnessComparison.Pair(candidate.Payload, "fix", "fresh", before, before with { Outcome = improved ? "pass" : "fail" });
         var digest = new string('a', 64);
         var envelope = HarnessComparison.Seal(new(1, proposal.Id, id, candidate.PayloadDigest, candidate.EvaluationSpecDigest,
-            "1", digest, digest, digest, "simulated", "complete", "improved", [pair]), _key);
+            "1", digest, digest, digest, "simulated", "complete", HarnessComparison.Verdict([pair], "complete"), [pair]), _key);
         Assert.NotNull(await HarnessComparisonImport.ImportAsync(proposal.Id, envelope, _config.Learning,
             _learning, runtime, _evidence, _ledger, "operator", Ct));
-        return (proposal.Id, new(id, candidate.PayloadDigest, envelope.Digest));
+        return new(id, candidate.PayloadDigest, envelope.Digest);
     }
 
     [Fact]

@@ -61,6 +61,10 @@ Gateway responsibilities include:
 
 The gateway can compose optional surfaces, but it should not hide unsupported runtime modes or silently load extensions that require a different compatibility lane.
 
+## Optional harness diagnosis
+
+The Gateway resolves operator-selected archive IDs and checks evidence. The standalone analyzer receives a bounded list of read outcomes through standard input in the same offline sandbox used by the recall worker. It has no Gateway or evaluator reference. The Gateway independently verifies the candidate before using the review queue. Both runtimes refresh the skill index and harness identity when a [managed lesson](HARNESS_LESSONS.md) loses eligibility.
+
 ## Harness comparison
 
 Core owns the portable report, deterministic verdict and attestation checks. `OpenClaw.Testing` owns isolated runtime fixtures, budgets and post-run oracles. The CLI supplies evaluator inputs and optional signing credentials. The Gateway verifies reports and records linked evidence without running the evaluator. See [Harness comparison](HARNESS_COMPARISON.md).

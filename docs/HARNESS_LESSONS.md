@@ -1,0 +1,39 @@
+# Diagnosing repeated read failures
+
+The optional analyzer proposes one text-only managed skill for a repeated failure. It runs on operator request, makes no model calls and has no authority to approve or deploy changes. It leaves `MEMORY.md` and the treatment of untrusted data unchanged.
+
+## Enable the analyzer
+
+Publish the standalone .NET 10 worker to a dedicated, operator-controlled directory outside the workspace, archive, web roots and evaluator. Keep the distribution read-only to the Gateway and agents. For example, on Apple silicon run
+
+```sh
+dotnet publish eng/OpenClaw.HarnessAnalyzer -c Release -r osx-arm64 --self-contained -o /opt/openclaw/analyzer
+```
+
+Use the host RID on Linux. Isolation requires macOS `/usr/bin/sandbox-exec` or Linux `/usr/bin/bwrap` with namespace isolation available. The separate worker uses the JIT even with a NativeAOT Gateway. Never put evaluator binaries, credentials or unrelated files in the distribution.
+
+In `OpenClaw:Learning`, enable `Enabled`, `HarnessIdentityEnabled`, `HarnessEvidenceArchiveEnabled`, `HarnessEvolutionEnabled` and `HarnessAnalyzerEnabled`. Set `HarnessAnalyzerDirectory` to the absolute publish directory. Install the [comparison manifest](HARNESS_COMPARISON.md) as `HarnessCandidateEvaluation` before capturing the base. Leave `HarnessApplyEnabled` off for proposal-only use.
+
+## Select observations
+
+Choose two to eight run IDs from `GET /admin/harness/archive`. Use different complete, stable, uncancelled root turns in one session on the current snapshot. Use a scenario from the manifest that can falsify the proposed improvement. POST to `/admin/harness/archive/analyze` with the following body, substituting actual IDs.
+
+```json
+{
+  "sessionId": "support-session",
+  "runIds": ["11111111111111111111111111111111", "22222222222222222222222222222222"],
+  "scenarioId": "read-recovery"
+}
+```
+
+The operator needs both `admin.trajectory.export` and `admin.learning.mutate`. Browser sessions require CSRF. The Gateway resolves IDs against the private archive index, checks trace digests and matches audits to recorded calls. The worker receives the base, spec and scenario identifiers plus turn ordinals and allow-listed tool names and outcomes. It receives no archive paths, transcript, tool arguments or results, feedback, credentials or sealed cases. Startup probes must fail to read private, sealed-result and oracle markers and fail to open an outbound route. The Gateway independently reproduces the expected candidate and runs normal candidate validation.
+
+The rule looks for timeouts or failures of the same tool in at least two turns. It covers `read_file`, `web_fetch`, `web_search` and `load_skill`. Retries in a single turn count once. A successful read of that tool is recorded as contrary context. HTTP 204 means no repeated pattern. Otherwise inspect the returned proposal's status and `harnessEvolution.lesson`. The queue suppresses duplicates, including recent rejections. Check scope, completeness, age and snapshot identity on HTTP 409.
+
+## Review and withdraw
+
+1. Inspect the cue, guidance, applicability, version constraints, source flags and digests. Reject a misleading diagnosis. Repeated failures alone do not establish that the guidance helps.
+2. Pin `HarnessEvaluatorPublicKey` and [compare and import](HARNESS_COMPARISON.md) the exact candidate. Each supporting experiment must be signed, show an observed fresh fail-to-pass transition for the named scenario and have only passing or compatible candidate outcomes. Any contrary import blocks deployment. Simulated comparisons demonstrate fixture behavior only. Review the underlying scenario and results before approving.
+3. Follow [explicit deployment](HARNESS_EVOLUTION.md#explicit-deployment) for an unclaimed skill name with tool approval enabled. Approval alone changes no runtime behavior. Staging and startup check the evidence against the archived turns, candidate, evaluator and active ledger decisions.
+4. To withdraw, use normal rollback or POST `/admin/governance/ledger/{id}/revoke` for the apply decision or a supporting comparison decision. In the single Gateway process, revocation or expiry removes the skill on the next selection and refreshes the harness identity. This cannot undo guidance already sent to a model. On restart, a previously applied lesson that has lost eligibility is recorded as `retired` when the original base is verified.
+5. A lesson expires at the earlier of the first source's seven-day limit or the earliest archive expiry. Reanalyze fresh observations, obtain new signed evidence and review again. There is no automatic renewal.

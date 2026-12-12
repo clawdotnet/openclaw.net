@@ -8,6 +8,7 @@ public static class HarnessApplicationStates
     public const string Staged = "restart_required";
     public const string Applied = "applied";
     public const string Reverting = "rollback_restart_required";
+    public const string Retired = "retired";
     public const string RolledBack = "rolled_back";
 }
 
