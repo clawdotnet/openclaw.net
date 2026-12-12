@@ -1,6 +1,7 @@
 using System.Text.Json;
 using OpenClaw.Agent;
 using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 using OpenClaw.Diagnosis;
 using OpenClaw.Gateway;
@@ -171,6 +172,73 @@ public sealed partial class HarnessDeploymentTests
         await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() =>
             Deployment.ChangeAsync(proposal.Id, approval, false, runtime, "operator", Ct));
         Assert.Null((await _learning.GetAsync(proposal.Id, Ct))!.HarnessApplication);
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenSignedRecoveryDoesNotMatchLesson_ShouldRejectBeforeRecordingEvidence()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal, evidenceClass: "behavioral");
+        var bundle = await _evidence.GetAsync("evb_" + binding.EvaluationDigest, Ct);
+        var original = JsonSerializer.Deserialize(Assert.Single(bundle!.Items).RedactedPayload!,
+            CoreJsonContext.Default.HarnessComparisonEnvelope)!;
+        var report = original.Report;
+        var proof = report.Recovery!;
+        var row = Assert.Single(report.Scenarios);
+        var wrongModel = report with
+        {
+            Scenarios = [row with
+            {
+                Baseline = row.Baseline with { ActualModel = "different" },
+                Candidate = row.Candidate with { ActualModel = "different" }
+            }]
+        };
+        foreach (var invalid in new[]
+        {
+            wrongModel,
+            report with { Mode = "simulated" },
+            report with { Recovery = proof with { Tool = "web_fetch" } },
+            report with { Recovery = proof with { Fault = "failure" } },
+            report with { Recovery = proof with { Runtime = "maf" } },
+            report with { Recovery = proof with { Candidate = proof.Candidate with { Attempts = 0 } } },
+            report with { Recovery = proof with { Holdout = new(original.Digest, new string('b', 64), 9, 4, 4, true, 0) } },
+            report with { Recovery = proof with { Holdout = new(new string('c', 64), new string('b', 64), 9, 5, 4, true, 0) } }
+        })
+        {
+            var signed = HarnessComparison.Seal(invalid, _key);
+            Assert.Null(await HarnessComparisonImport.ImportAsync(proposal.Id, signed, _config.Learning, _learning,
+                runtime, _evidence, _ledger, "operator", Ct));
+            Assert.Null(await _evidence.GetAsync("evb_" + signed.Digest, Ct));
+        }
+        Assert.Single((await _learning.GetAsync(proposal.Id, Ct))!.HarnessEvolution!.Lesson!.Experiments);
+    }
+
+    [Theory]
+    [InlineData("fixture")]
+    [InlineData("live")]
+    [InlineData("behavioral")]
+    public async Task ChangeAsync_WhenLessonOnlyHasUnsealedEvidence_ShouldKeepItReviewableAndBlockDeployment(string kind)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal, evidenceClass: kind);
+        var reviewed = await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        var lesson = reviewed!.HarnessEvolution!.Lesson!;
+        Assert.Equal(kind == "live" ? "fixture" : kind, Assert.Single(lesson.Experiments).EvidenceClass);
+        Assert.Empty(lesson.SupportingExperimentIds);
+        Assert.Empty(lesson.ContraryExperimentIds);
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() =>
+            Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct));
+        var accepted = await ImportAsync(runtime, proposal);
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() =>
+            Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct));
+        var staged = await Deployment.ChangeAsync(proposal.Id, accepted, false, runtime, "operator", Ct);
+        Assert.Equal(HarnessApplicationStates.Staged, staged.HarnessApplication!.State);
     }
 
     [Theory]

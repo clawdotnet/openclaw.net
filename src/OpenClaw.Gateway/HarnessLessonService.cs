@@ -134,10 +134,28 @@ internal sealed class HarnessLessonService(
             [], []);
     }
 
-    internal static bool Supports(HarnessComparisonReport report, HarnessLesson lesson) =>
-        report.Verdict == "improved" && report.Scenarios.All(s => s.Candidate.Outcome is "pass" or "compatible") &&
-        report.Scenarios.Any(s => s.ScenarioId == lesson.ScenarioId && s.Track == "fresh" &&
-            s.Prediction == "observed" && s.Baseline.Outcome == "fail" && s.Candidate.Outcome == "pass");
+    internal static bool MatchesBase(HarnessComparisonReport report, HarnessLesson lesson, HarnessSnapshot? snapshot)
+    {
+        if (report.Recovery is not { } proof)
+            return true;
+        var row = report.Scenarios.Single(p => p.ScenarioId == proof.ScenarioId);
+        return snapshot is not null && snapshot.Runtime == proof.Runtime && snapshot.Id == report.BaseSnapshotId &&
+            lesson.ScenarioId == proof.ScenarioId && lesson.RuleVersion == HarnessDiagnosis.Version &&
+            HarnessCandidateValidationService.ContainsInput(snapshot, HarnessSnapshotInputKinds.Setting, "llm.provider", "openai") &&
+            HarnessCandidateValidationService.ContainsInput(snapshot, HarnessSnapshotInputKinds.Setting, "llm.model", row.Candidate.ActualModel!);
+    }
+
+    internal static HarnessLessonExperiment Summary(HarnessComparisonEnvelope signed, HarnessLesson lesson)
+    {
+        var report = signed.Report;
+        var row = report.Scenarios.FirstOrDefault(s => s.ScenarioId == lesson.ScenarioId);
+        var proof = report.Recovery;
+        decimal? cost = proof?.Holdout?.CostUsd ?? 0;
+        foreach (var pair in report.Scenarios)
+            cost += pair.Baseline.CostUsd + pair.Candidate.CostUsd;
+        return new(signed.Digest, HarnessRecoveryGate.Classify(report), report.Verdict, proof?.Runtime,
+            row?.Candidate.ActualModel, proof?.Family, proof?.Tool, proof?.Fault, cost);
+    }
 
     internal async Task VerifyAsync(LearningProposal proposal, HarnessApplyRequest approval,
         IAgentRuntime runtime, ECDsa verifier, CancellationToken ct)
@@ -161,7 +179,10 @@ internal sealed class HarnessLessonService(
             throw Conflict();
         }
         var diagnosis = HarnessDiagnosis.Analyze(input) ?? throw Conflict();
-        var expected = Describe(input, manifests, diagnosis) with { SupportingExperimentIds = lesson.SupportingExperimentIds };
+        var expected = Describe(input, manifests, diagnosis) with
+        {
+            SupportingExperimentIds = lesson.SupportingExperimentIds, Experiments = lesson.Experiments
+        };
         if (Serialize(diagnosis.Candidate) != Serialize(candidate.Payload) ||
             JsonSerializer.Serialize(lesson, CoreJsonContext.Default.HarnessLesson) !=
             JsonSerializer.Serialize(expected, CoreJsonContext.Default.HarnessLesson))
@@ -172,18 +193,27 @@ internal sealed class HarnessLessonService(
         {
             LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = 33
         }, ct);
-        if (imports.Count != lesson.SupportingExperimentIds.Length)
+        var snapshot = await validation.LoadSnapshotAsync(input.SnapshotId, ct);
+        if (lesson.Experiments is not { Length: > 0 and <= 32 } || imports.Count != lesson.Experiments.Length ||
+            lesson.SupportingExperimentIds.Distinct().Count() != lesson.SupportingExperimentIds.Length ||
+            lesson.Experiments.Count(e => e.EvidenceClass == "sealed") != lesson.SupportingExperimentIds.Length)
             throw Conflict();
         foreach (var bundle in imports)
         {
             if (bundle.Items is not [{ RedactedPayload: { } raw }] ||
                 JsonSerializer.Deserialize(raw, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } signed ||
-                bundle.Id != "evb_" + signed.Digest || !lesson.SupportingExperimentIds.Contains(signed.Digest, StringComparer.Ordinal) ||
+                bundle.Id != "evb_" + signed.Digest ||
                 !HarnessComparison.Verify(signed, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier) ||
-                !Supports(signed.Report, lesson) ||
+                !MatchesBase(signed.Report, lesson, snapshot) ||
+                !lesson.Experiments.Contains(Summary(signed, lesson)) ||
+                (signed.Report.Recovery?.Holdout is not null) != lesson.SupportingExperimentIds.Contains(signed.Digest) ||
+                signed.Report.Recovery is not null && !HarnessRecoveryGate.Supports(signed.Report, lesson.ScenarioId) ||
+                signed.Digest == approval.EvaluationDigest && signed.Report.Recovery?.Holdout is null)
+                throw Conflict();
+            if (signed.Report.Recovery?.Holdout is not null && (
                 await ledger.GetAsync("gov_" + signed.Digest, ct) is not { Status: "active", Decision: "approved",
                     ActionType: "harness_comparison_import" } decision ||
-                decision.EvidenceBundleId != bundle.Id || decision.LearningProposalId != proposal.Id)
+                decision.EvidenceBundleId != bundle.Id || decision.LearningProposalId != proposal.Id))
                 throw Conflict();
         }
     }
@@ -202,5 +232,5 @@ internal sealed class HarnessLessonService(
     }
 
     private static HarnessDeploymentConflictException Conflict() =>
-        new("Lesson requires complete, current, matching archive evidence and a verified improvement without contrary experiments.");
+        new("Lesson requires complete, current, matching archive evidence and sealed recovery evidence without contrary experiments.");
 }

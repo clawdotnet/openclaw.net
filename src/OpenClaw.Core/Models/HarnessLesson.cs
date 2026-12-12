@@ -8,4 +8,7 @@ public sealed record HarnessLessonSource(string RunId, string TraceSha256, bool 
 public sealed record HarnessLesson(
     string Cue, string Lesson, string Applicability, string RuleVersion, string BaseSnapshotId,
     string EvaluatorVersion, string ScenarioId, DateTimeOffset ExpiresAtUtc, string Revalidation,
-    HarnessLessonSource[] Sources, string[] SupportingExperimentIds, string[] ContraryExperimentIds);
+    HarnessLessonSource[] Sources, string[] SupportingExperimentIds, string[] ContraryExperimentIds)
+{
+    public HarnessLessonExperiment[] Experiments { get; init; } = [];
+}
