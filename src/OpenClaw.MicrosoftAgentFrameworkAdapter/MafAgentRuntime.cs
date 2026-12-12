@@ -1138,6 +1138,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
         var callerExecution = AgentExecutionContextScope.TryGetCurrent();
 
+        var observedGeneration = _harnessIdentity?.ObserveGeneration();
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1223,7 +1224,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
+        using var attribution = _harnessIdentity?.Begin(session, "meta", observedGeneration: observedGeneration);
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
@@ -1239,7 +1240,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             Session = session,
             TurnContext = turnCtx,
             SystemPromptLength = GetSystemPromptLength(session),
-            SkillPromptLength = _skillPromptLength,
+            SkillPromptLength = 0,
             SessionTokenBudget = _sessionTokenBudget,
             ToolInvocations = [],
             McpCallerCredentialContext = callerCredentialContext,

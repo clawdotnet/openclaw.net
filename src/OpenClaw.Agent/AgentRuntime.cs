@@ -1390,6 +1390,7 @@ public sealed class AgentRuntime : IAgentRuntime
         CancellationToken ct,
         McpCallerCredentialContext? callerCredentialContext)
     {
+        var observedGeneration = _harnessIdentity?.ObserveGeneration();
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1475,7 +1476,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta");
+        using var attribution = _harnessIdentity?.Begin(session, "meta", observedGeneration: observedGeneration);
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
