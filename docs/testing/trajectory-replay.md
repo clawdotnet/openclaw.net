@@ -4,6 +4,8 @@
 
 `OpenClaw.Testing` can import one user exchange from the gateway's version 1 JSONL trajectory export and replay its provider responses and tool outputs through the real runtime. This tests orchestration, tool dispatch, approval behavior, and output assertions without repeating external actions.
 
+[Harness comparisons](../HARNESS_COMPARISON.md) accept a replay fixture in a replay scenario. The recorded final response only checks orchestration compatibility. Use a fresh scenario with an independent outcome expectation for a scored transition.
+
 The new sample is an executable entry point:
 
 ```sh

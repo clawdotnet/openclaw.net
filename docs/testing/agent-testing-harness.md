@@ -1,5 +1,7 @@
 # OpenClaw.NET Agent Testing Harness
 
+For proposal-bound baseline and candidate experiments, see [Harness comparison](../HARNESS_COMPARISON.md). The comparison runner evaluates structured results, fixture state and delivered memory keys after each isolated turn.
+
 ## Purpose
 
 The agent testing harness is a small scenario runner for OpenClaw.NET. It loads JSON scenario files, builds deterministic traces, evaluates those traces with explicit oracles, and writes run artifacts under `artifacts/testing/agent-scenarios/<run-id>/`.

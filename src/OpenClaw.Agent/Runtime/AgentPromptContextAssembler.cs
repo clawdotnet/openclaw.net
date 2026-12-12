@@ -20,6 +20,7 @@ internal sealed class AgentPromptContextAssembler
     private readonly FractalMemoryConfig? _fractalMemory;
     private readonly RuntimeMetrics? _metrics;
     private readonly ILogger? _logger;
+    private readonly bool _includePrivateContext;
     private readonly bool _requireToolApproval;
     private readonly string? _memoryRecallPrefix;
     private readonly object _skillGate = new();
@@ -38,7 +39,8 @@ internal sealed class AgentPromptContextAssembler
         FractalMemoryConfig? fractalMemory,
         RuntimeMetrics? metrics,
         ILogger? logger,
-        string? memoryRecallPrefix)
+        string? memoryRecallPrefix,
+        bool includePrivateContext = true)
     {
         if (recall?.Enabled == true && memory is not IMemoryNoteSearch)
             throw new ArgumentException("Enabled _recall requires memory to implement IMemoryNoteSearch.", nameof(memory));
@@ -52,6 +54,7 @@ internal sealed class AgentPromptContextAssembler
         }
 
         _memory = memory;
+        _includePrivateContext = includePrivateContext;
         _requireToolApproval = requireToolApproval;
         _recall = recall;
         _profileStore = profileStore;
@@ -106,7 +109,7 @@ internal sealed class AgentPromptContextAssembler
             // The full SKILL.md body for any single skill is fetched on demand via the
             // `load_skill` tool, which reads from LoadedSkills (this same snapshot).
             var skillSection = SkillPromptBuilder.BuildIndex(skillSnapshot, skillsInstructionPrompt);
-            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
             _skillPromptLength = skillSection.Length;
             _systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
             _loadedSkills = skillSnapshot;

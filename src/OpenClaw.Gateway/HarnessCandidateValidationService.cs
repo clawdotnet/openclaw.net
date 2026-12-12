@@ -128,13 +128,13 @@ internal sealed class HarnessCandidateValidationService(
             return;
         }
 
-        if (!HasTextOnlyFrontmatter(edit.Markdown))
+        if (!HarnessCandidateValidator.HasTextOnlyFrontmatter(edit.Markdown))
         {
             issues.Add(new("skill_frontmatter_unsupported", "Provide exactly one name and description in the skill frontmatter."));
             return;
         }
 
-        if (ContainsResourceReference(edit.Markdown))
+        if (HarnessCandidateValidator.ContainsResourceReference(edit.Markdown))
         {
             issues.Add(new("skill_resource_unsupported", "Managed skill candidates cannot depend on other files, links, or scripts."));
             return;
@@ -250,42 +250,6 @@ internal sealed class HarnessCandidateValidationService(
         var current = SkillLoader.PreviewTextManagedSkill(new string(text, 0, length), directory, config.Skills, NullLogger.Instance);
         return current is not null && current.Name == active.Name && current.Description == active.Description &&
             current.Instructions == active.Instructions;
-    }
-
-    private static bool HasTextOnlyFrontmatter(string markdown)
-    {
-        var lines = markdown.Split('\n');
-        var end = Array.IndexOf(lines, "---", 1);
-        if (lines[0] != "---" || end < 3)
-            return false;
-
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var line in lines.AsSpan(1, end - 1))
-        {
-            if (string.IsNullOrWhiteSpace(line))
-                continue;
-            var colon = line.IndexOf(':');
-            if (colon < 1 || line[..colon] is not ("name" or "description") ||
-                !keys.Add(line[..colon]) || string.IsNullOrWhiteSpace(line[(colon + 1)..]))
-            {
-                return false;
-            }
-        }
-        return keys.Count == 2;
-    }
-
-    private static bool ContainsResourceReference(string markdown)
-    {
-        var normalized = markdown.Replace('\\', '/');
-        return normalized.Contains("../", StringComparison.Ordinal) ||
-            normalized.Contains("{baseDir}", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("references/", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("scripts/", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("](", StringComparison.Ordinal) ||
-            normalized.Contains("][", StringComparison.Ordinal) ||
-            normalized.Contains("]:", StringComparison.Ordinal) ||
-            normalized.Contains("<a ", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase);
     }
 
     private static FileAttributes? TryGetAttributes(string path)

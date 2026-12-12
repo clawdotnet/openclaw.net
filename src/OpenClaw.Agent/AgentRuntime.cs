@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -51,6 +52,7 @@ public sealed class AgentRuntime : IAgentRuntime
     private readonly bool _enableCompaction;
     private readonly int _compactionThreshold;
     private readonly int _compactionKeepRecent;
+    private readonly bool _includePrivateContext;
     private readonly bool _requireToolApproval;
     private readonly HashSet<string> _approvalRequiredTools;
     private readonly IReadOnlyList<IToolHook> _hooks;
@@ -129,7 +131,8 @@ public sealed class AgentRuntime : IAgentRuntime
         IGoalService? goalService = null,
         IReadOnlyList<IToolResultInterceptor>? interceptors = null,
         CapabilitySlotExecutor? capabilitySlotExecutor = null,
-        IHarnessSnapshotSink? harnessSnapshotSink = null)
+        IHarnessSnapshotSink? harnessSnapshotSink = null,
+        bool includePrivateContext = true)
     {
         _logger = logger;
         _capabilitySlotExecutor = capabilitySlotExecutor;
@@ -142,6 +145,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _enableCompaction = enableCompaction;
         _compactionThreshold = Math.Max(4, compactionThreshold);
         _compactionKeepRecent = Math.Max(2, compactionKeepRecent);
+        _includePrivateContext = includePrivateContext;
         _requireToolApproval = requireToolApproval;
         _approvalRequiredTools = NormalizeApprovalRequiredTools(approvalRequiredTools);
         _hooks = hooks ?? [];
@@ -153,7 +157,7 @@ public sealed class AgentRuntime : IAgentRuntime
             ? new Agent.Goal.AgentRuntimeGoalIntegration(goalService, logger)
             : null;
         _skillsConfig = skillsConfig;
-        _metaSkillsEnabled = skillsConfig?.MetaSkill.Enabled ?? true;
+        _metaSkillsEnabled = MetaSkillExecutionSupported && (skillsConfig?.MetaSkill.Enabled ?? true);
         _skillWorkspacePath = skillWorkspacePath;
         _pluginSkillDirs = pluginSkillDirs ?? [];
         _redaction = redaction ?? new NoopRedactionPipeline();
@@ -201,7 +205,7 @@ public sealed class AgentRuntime : IAgentRuntime
             appendContractSnapshot, logger);
         _modelExecutor = new AgentModelExecutor(chatClient, config, _circuitBreaker, llmExecutionService, _accounting, logger);
         _contextAssembler = new AgentPromptContextAssembler(memory, requireToolApproval, recall, profileStore,
-            profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix);
+            profilesConfig, contextBudgetPlanner, _fractalMemory, metrics, logger, _memoryRecallPrefix, includePrivateContext);
         if (harnessSnapshotSink is { } snapshotSink)
         {
             _harnessIdentity = new HarnessIdentityCapture(snapshotSink, logger);
@@ -1146,7 +1150,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 {
                     var effectiveSkills = ResolveSkillsForTurn(_loadedSkills, userMessage, out blockedRoutes, out var projectionPatches);
                     var skillSection = SkillPromptBuilder.BuildIndex(effectiveSkills, _skillsConfig?.InstructionPrompt);
-                    var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+                    var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
                     systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
 
                     if (!string.IsNullOrWhiteSpace(projectionPatches))
@@ -1368,16 +1372,24 @@ public sealed class AgentRuntime : IAgentRuntime
     private Task<string> ExecuteMetaSkillAsync(Session session, string skillName, string? input, CancellationToken ct)
         => ExecuteMetaSkillWithCallerContextAsync(session, skillName, input, ct, callerCredentialContext: null);
 
-    private async Task<string> ExecuteMetaSkillWithCallerContextAsync(
+    [FeatureSwitchDefinition("OpenClaw.Agent.MetaSkillExecution")]
+    private static bool MetaSkillExecutionSupported =>
+        !AppContext.TryGetSwitch("OpenClaw.Agent.MetaSkillExecution", out var enabled) || enabled;
+
+    // Keep the async state machine and its template engine unreachable in fixture-only CLI binaries.
+    private Task<string> ExecuteMetaSkillWithCallerContextAsync(
+        Session session, string skillName, string? input, CancellationToken ct, McpCallerCredentialContext? callerCredentialContext)
+        => MetaSkillExecutionSupported && _metaSkillsEnabled
+            ? ExecuteMetaSkillCoreAsync(session, skillName, input, ct, callerCredentialContext)
+            : Task.FromResult("Error: Meta skill invocation is disabled by runtime policy.");
+
+    private async Task<string> ExecuteMetaSkillCoreAsync(
         Session session,
         string skillName,
         string? input,
         CancellationToken ct,
         McpCallerCredentialContext? callerCredentialContext)
     {
-        if (!_metaSkillsEnabled)
-            return "Error: Meta skill invocation is disabled by runtime policy.";
-
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -3867,7 +3879,7 @@ public sealed class AgentRuntime : IAgentRuntime
             // The full SKILL.md body for any single skill is fetched on demand via the
             // `load_skill` tool, which reads from LoadedSkills (this same snapshot).
             var skillSection = SkillPromptBuilder.BuildIndex(promptVisibleSkills, _skillsConfig?.InstructionPrompt);
-            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
             _skillPromptLength = skillSection.Length;
             _systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
             if (_harnessIdentity is not null)
