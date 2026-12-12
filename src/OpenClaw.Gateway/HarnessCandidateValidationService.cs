@@ -76,7 +76,7 @@ internal sealed class HarnessCandidateValidationService(
         return current.Result;
     }
 
-    private async ValueTask<HarnessSnapshot?> LoadSnapshotAsync(string id, CancellationToken ct)
+    internal async ValueTask<HarnessSnapshot?> LoadSnapshotAsync(string id, CancellationToken ct)
     {
         if (snapshots is null)
             return null;
@@ -267,7 +267,7 @@ internal sealed class HarnessCandidateValidationService(
     private static bool IsDirectoryOrMissing(FileAttributes? attributes) =>
         attributes is null || (attributes.Value & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory;
 
-    private static bool ContainsInput(HarnessSnapshot snapshot, string kind, string name, string content)
+    internal static bool ContainsInput(HarnessSnapshot snapshot, string kind, string name, string content)
     {
         var hash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
         return snapshot.Inputs.Any(input => input.Kind == kind && input.Name == name && input.ContentSha256 == hash);

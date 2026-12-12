@@ -130,6 +130,7 @@ internal sealed class LearningService
             (request.SourceSessionIds?.Count ?? 0),
             riskLevel,
             applyMode,
+            request.Candidate,
             request.IsAutoApplicable,
             requiresRegression);
         if (validation.Errors.Count > 0)
@@ -149,7 +150,7 @@ internal sealed class LearningService
 
         var fingerprint = BuildProposalFingerprint(LearningProposalKind.HarnessChange, actorId, candidate is null
             ? [component, changeType, failureMode, proposedChange]
-            : [component, changeType, failureMode, proposedChange, candidate.PayloadDigest, candidate.EvaluationSpecDigest]);
+            : [component, changeType, failureMode, proposedChange, candidate.PayloadDigest, candidate.EvaluationSpecDigest, applyMode]);
 
         var harnessEvolution = new HarnessEvolutionProposal
         {
@@ -348,7 +349,8 @@ internal sealed class LearningService
 
         canRollback = string.Equals(proposal.Status, LearningProposalStatus.Approved, StringComparison.OrdinalIgnoreCase) &&
                       !proposal.RolledBack &&
-                      (string.Equals(proposal.Kind, LearningProposalKind.ProfileUpdate, StringComparison.OrdinalIgnoreCase) ||
+                      ((_config.HarnessApplyEnabled && proposal.HarnessApplication?.State is HarnessApplicationStates.Applied or HarnessApplicationStates.Staged) ||
+                       string.Equals(proposal.Kind, LearningProposalKind.ProfileUpdate, StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(proposal.Kind, LearningProposalKind.SkillDraft, StringComparison.OrdinalIgnoreCase) ||
                        string.Equals(proposal.Kind, LearningProposalKind.AutomationSuggestion, StringComparison.OrdinalIgnoreCase));
 
@@ -1431,6 +1433,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
         int supportingEvidenceCount,
         string riskLevel,
         string applyMode,
+        HarnessCandidateRequest? candidate,
         bool isAutoApplicable,
         bool requiresRegression)
     {
@@ -1444,8 +1447,10 @@ Use it when repeated requests resemble the sessions that produced this draft.
             errors.Add($"Harness evolution component '{component}' is not supported.");
         if (!IsKnownHarnessApplyMode(applyMode))
             errors.Add($"Harness evolution apply mode '{applyMode}' is not supported.");
-        if (!string.Equals(applyMode, HarnessEvolutionApplyModes.ManualOnly, StringComparison.OrdinalIgnoreCase))
-            errors.Add($"Harness evolution apply mode '{applyMode}' is modeled but not supported in this version.");
+        if (applyMode != HarnessEvolutionApplyModes.ManualOnly &&
+            (applyMode is not (HarnessEvolutionApplyModes.SkillUpdate or HarnessEvolutionApplyModes.ConfigPatch) ||
+             candidate?.Edits is not [{ } edit] || edit.ApplyMode != applyMode || edit.Component != component))
+            errors.Add("Explicit application requires a single matching typed skill or recall edit.");
         if (isAutoApplicable)
             errors.Add("Harness evolution proposals are not auto-applicable in this version.");
         if (IsHighOrCriticalRisk(riskLevel) && isAutoApplicable)
@@ -1651,7 +1656,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
         => content.Contains("When the task matches this workflow", StringComparison.OrdinalIgnoreCase) &&
            content.Contains("prefer the following tool chain", StringComparison.OrdinalIgnoreCase);
 
-    private static string ComputeDraftHash(string content)
+    internal static string ComputeDraftHash(string content)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content)));
 
     public static string BuildActorId(string channelId, string senderId)
@@ -1772,6 +1777,15 @@ Use it when repeated requests resemble the sessions that produced this draft.
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("\"", "\\\"", StringComparison.Ordinal);
 
+    internal async ValueTask<LearningProposal> SaveApplicationAsync(LearningProposal proposal, HarnessApplication application, CancellationToken ct)
+    {
+        if (proposal.HarnessApplication == application)
+            return proposal;
+        var updated = CopyProposal(proposal, application: application, statusUpdatedAtUtc: DateTimeOffset.UtcNow);
+        await _proposalStore.SaveProposalAsync(updated, ct);
+        return updated;
+    }
+
     private static LearningProposal CopyProposal(
         LearningProposal proposal,
         string? status = null,
@@ -1796,7 +1810,8 @@ Use it when repeated requests resemble the sessions that produced this draft.
         IReadOnlyList<LearningProposalFeedbackEvent>? feedbackEvents = null,
         bool? rolledBack = null,
         DateTimeOffset? rolledBackAtUtc = null,
-        string? rollbackReason = null)
+        string? rollbackReason = null,
+        HarnessApplication? application = null)
         => new()
         {
             Id = proposal.Id,
@@ -1822,6 +1837,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
                 ? new Dictionary<string, string>(proposal.Metadata, StringComparer.Ordinal)
                 : new Dictionary<string, string>(metadata, StringComparer.Ordinal),
             HarnessEvolution = harnessEvolution ?? proposal.HarnessEvolution,
+            HarnessApplication = application ?? proposal.HarnessApplication,
             SourceSessionIds = sourceSessionIds ?? proposal.SourceSessionIds,
             SourceTurnIds = sourceTurnIds ?? proposal.SourceTurnIds,
             ToolNames = proposal.ToolNames,

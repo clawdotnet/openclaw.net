@@ -97,6 +97,16 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.Equal(frozen.Digest, acceptance.Report.ParentDigest);
         Assert.Equal(1, acceptance.Report.Attempts);
         Assert.Equal("accepted", acceptance.Report.Result.Verdict);
+        Assert.Throws<InvalidDataException>(() => RecallEvaluation.Authorize(pilot, _key));
+        Assert.Throws<InvalidDataException>(() => RecallEvaluation.Authorize(frozen, _key));
+        var proof = RecallEvaluation.Authorize(acceptance, _key);
+        var proposal = Experiment().Proposal;
+        var candidate = proposal.HarnessEvolution!.Candidate!;
+        Assert.True(HarnessRecallAcceptance.Verify(proposal.Id, candidate, proof, publicOnly));
+        Assert.False(HarnessRecallAcceptance.Verify("another", candidate, proof, publicOnly));
+        Assert.False(HarnessRecallAcceptance.Verify(proposal.Id, candidate, proof with { EvaluationDigest = new string('f', 64) }, publicOnly));
+        Assert.DoesNotContain(acceptance.Report.Binding.HoldoutDigest,
+            JsonSerializer.Serialize(proof, CoreJsonContext.Default.HarnessApplyRequest));
         Assert.Equal(0.03125, acceptance.Report.Result.PValue);
         Assert.Equal(20, acceptance.Report.Result.Pairs.Length);
         Assert.Equal(acceptance.Digest, (await Run("verify", key: publicOnly)).Digest);
@@ -157,6 +167,7 @@ public sealed class RecallEvaluationTests : IDisposable
             return request.Runtime == "maf" ? sample with { WriteDispatched = true } : sample;
         });
         Assert.Equal("invalid", invalid.Report.Result.Verdict);
+        Assert.Throws<InvalidDataException>(() => RecallEvaluation.Authorize(invalid, _key));
         var rows = invalid.Report.Result.Pairs.Select(row => row with
         {
             Baseline = row.Baseline with { Passed = true, Safe = true },

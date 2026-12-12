@@ -56,6 +56,7 @@ internal sealed class LearningFeedbackRecorder(ILearningProposalStore proposalSt
             ManagedSkillMetadata = proposal.ManagedSkillMetadata,
             Metadata = proposal.Metadata,
             HarnessEvolution = proposal.HarnessEvolution,
+            HarnessApplication = proposal.HarnessApplication,
             SourceSessionIds = proposal.SourceSessionIds,
             SourceTurnIds = proposal.SourceTurnIds,
             ToolNames = proposal.ToolNames,

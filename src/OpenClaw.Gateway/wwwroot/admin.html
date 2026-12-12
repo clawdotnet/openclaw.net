@@ -4697,6 +4697,7 @@
                         <div class="muted">${escapeHtml(proposal.kind)} · ${escapeHtml(proposal.status)} · risk ${escapeHtml(proposal.riskLevel || 'medium')} · confidence ${escapeHtml(proposal.confidence ?? 0)}</div>
                         <div class="muted">Validation: ${escapeHtml(proposal.validationStatus || 'not_run')} · Rollback: ${escapeHtml(detail.canRollback ? 'available' : 'not available')}</div>
                         <div class="muted">Actor: ${escapeHtml(proposal.actorId || 'unknown')} · Created: ${escapeHtml(formatDateTime(proposal.createdAtUtc))} · Updated: ${escapeHtml(formatDateTime(proposal.updatedAtUtc || proposal.createdAtUtc))} · Reviewed: ${escapeHtml(formatDateTime(proposal.reviewedAtUtc))}</div>
+                        ${proposal.harnessApplication ? `<div class="muted">Deployment: ${escapeHtml(proposal.harnessApplication.state)}</div>` : ''}
                         <div class="muted">Review notes: ${escapeHtml(proposal.reviewNotes || 'none')}</div>
                         <div class="muted">Rollback reason: ${escapeHtml(proposal.rollbackReason || 'none')}</div>
                     </div>

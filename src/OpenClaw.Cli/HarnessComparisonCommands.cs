@@ -111,6 +111,12 @@ internal static class HarnessComparisonCommands
         try
         {
             using var key = ReadKey(path);
+            if (phase == "authorize")
+            {
+                var request = await RecallEvaluation.AuthorizeAsync(experiment, slice, distribution, key, stop.Token);
+                output.WriteLine(JsonSerializer.Serialize(request, CoreJsonContext.Default.HarnessApplyRequest));
+                return 0;
+            }
             var signed = await RecallEvaluation.RunAsync(phase, experiment, slice, distribution, key, stop.Token);
             if (phase == "pilot")
             {

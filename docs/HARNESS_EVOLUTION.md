@@ -2,7 +2,7 @@
 
 OpenClaw.NET can propose improvements to its own harness, but durable runtime behavior remains review-first.
 
-A Harness Evolution Proposal is a `learning_proposal` with kind `harness_change`. It describes a possible change to policies, routing, memory retrieval, verification rules, context budgets, pulse behavior, tool governance, or related harness behavior. Operators approve or reject the proposal. Approval records acceptance for manual application; it does not silently mutate runtime configuration.
+A Harness Evolution Proposal is a `learning_proposal` with kind `harness_change`. It describes a possible change to policies, routing, memory retrieval, verification rules, context budgets, pulse behavior, tool governance, or related harness behavior. Operators approve or reject the proposal. Approval records a review decision. Runtime changes require a separate operator action.
 
 Harness Evolution Proposals are designed for:
 
@@ -89,7 +89,7 @@ Creation and detection are gated by `Learning.HarnessEvolutionEnabled`. The defa
 
 The detection endpoint is explicit. It scans recent warning/error runtime events, groups repeated signals, and creates review-first proposals only when an operator invokes it.
 
-Approving a `manual_only` proposal:
+Approving any harness proposal, including `manual_only`, has these effects.
 
 - marks the learning proposal approved
 - records a Governance Ledger decision
@@ -144,6 +144,28 @@ The Gateway saves the canonical payload, its digest, and the evaluation spec dig
 
 Use the [sealed recall protocol](SEALED_RECALL.md) to pilot an ordinary memory limit edit and freeze one candidate before opening a private holdout. The evidence remains with the evaluator. Approval stays manual.
 
+## Explicit deployment
+
+Use a single Gateway with a private, persistent memory storage directory. Enable `Learning.Enabled`, `Learning.HarnessEvolutionEnabled`, `Learning.HarnessIdentityEnabled` and `Learning.HarnessApplyEnabled` (off by default). Configure the manifest and [pinned evaluator public key](HARNESS_COMPARISON.md). Keep the deployment directory outside served roots and agent-writable workspaces. On Windows restrict the directory ACL to the Gateway account.
+
+1. Create a proposal whose outer `applyMode` and component match its single typed edit. Use `skill_update` for a text-only managed skill or `config_patch` for the two recall limits described above. Manual, multi-edit, high-risk, critical, policy, memory-write and auto-apply proposals cannot deploy.
+2. For a skill, import a signed, improved comparison with every candidate check passing or compatible. A simulated skill test covers fixture behavior only. Review the instructions and the effective tool authority of agents that could load them. The Gateway requires tool approval in the active snapshot, no skill entry overrides and either an unclaimed target or a matching approved learning draft, ownership metadata and original hash.
+   For a recall patch, run [sealed evaluation](SEALED_RECALL.md) and obtain the signed authorization with `harness recall-authorize`. Use the entire resulting JSON as the apply body. The Gateway checks the signature against the proposal ID, base, candidate, configured evaluation spec and sealed report digest. Ordinary comparisons and search results cannot authorize recall. The runtime uses a private copy of the recall settings, leaving the source configuration unchanged.
+3. Review the candidate, then POST `/admin/learning/proposals/{id}/approve`. Within 24 hours POST `/admin/learning/proposals/{id}/apply` with the exact binding below for skills or the signed JSON for recall. Both calls require `admin.learning.mutate` and browser sessions require CSRF. The apply call is the deployment authorization and records the three identifiers in the Governance Ledger.
+
+```json
+{
+  "baseSnapshotId": "<candidate.payload.baseSnapshotId>",
+  "candidateDigest": "<candidate.payloadDigest>",
+  "evaluationDigest": "<signed comparison digest>"
+}
+```
+
+4. Check `proposal.harnessApplication.state` on the detail endpoint. `restart_required` means the version is staged. Drain in-flight turns and restart the Gateway with the same build and base within the review window. Before serving turns, startup checks the binding, source and signed evidence again. Only a successful reload and new runtime identity produce `applied` and `activatedSnapshotId`. A failed preflight leaves a pending version available for cancellation. A failed reload stops startup. Resolve the reported conflict before retrying.
+5. POST `/admin/learning/proposals/{id}/rollback` with `{}` under the same scope and CSRF rules. An unactivated version is cancelled immediately. For an active version, verify `rollback_restart_required`, drain and restart, then check `rolled_back` and `restoredSnapshotId`. The review remains `approved`. Rollback has its own ledger decision and is available after the review window.
+
+Only one version can be staged or active at a time. The private `<Memory.StoragePath>/harness-deployments` journal stores the before and after artifacts and the receipt in one atomic replacement. The Gateway overlays the approved version at startup and leaves source files intact. Ordinary skill reloads retain the pinned version. Rollback removes the overlay, preserving unrelated edits. Source conflicts require reconciliation. Repeating the same request returns its receipt. A rolled-back proposal cannot be reapplied. Complete rollback before disabling the feature or upgrading the base. Keep the journal, proposals, private snapshots and evidence together when backing up.
+
 ## Risk And Validation
 
 Risk defaults are conservative:
@@ -171,4 +193,4 @@ Validation blocks missing components, missing proposed changes, unsupported appl
 - No replacement for human review.
 - No guarantee that every proposal is correct.
 - No automatic regression run when a proposal is approved.
-- No automatic rollback.
+- No automatic rollback. Restoring a harness cannot undo previously sent messages, tool effects or data writes.
