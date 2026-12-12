@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -156,7 +157,7 @@ public sealed class AgentRuntime : IAgentRuntime
             ? new Agent.Goal.AgentRuntimeGoalIntegration(goalService, logger)
             : null;
         _skillsConfig = skillsConfig;
-        _metaSkillsEnabled = skillsConfig?.MetaSkill.Enabled ?? true;
+        _metaSkillsEnabled = MetaSkillExecutionSupported && (skillsConfig?.MetaSkill.Enabled ?? true);
         _skillWorkspacePath = skillWorkspacePath;
         _pluginSkillDirs = pluginSkillDirs ?? [];
         _redaction = redaction ?? new NoopRedactionPipeline();
@@ -1371,16 +1372,24 @@ public sealed class AgentRuntime : IAgentRuntime
     private Task<string> ExecuteMetaSkillAsync(Session session, string skillName, string? input, CancellationToken ct)
         => ExecuteMetaSkillWithCallerContextAsync(session, skillName, input, ct, callerCredentialContext: null);
 
-    private async Task<string> ExecuteMetaSkillWithCallerContextAsync(
+    [FeatureSwitchDefinition("OpenClaw.Agent.MetaSkillExecution")]
+    private static bool MetaSkillExecutionSupported =>
+        !AppContext.TryGetSwitch("OpenClaw.Agent.MetaSkillExecution", out var enabled) || enabled;
+
+    // Keep the async state machine and its template engine unreachable in fixture-only CLI binaries.
+    private Task<string> ExecuteMetaSkillWithCallerContextAsync(
+        Session session, string skillName, string? input, CancellationToken ct, McpCallerCredentialContext? callerCredentialContext)
+        => MetaSkillExecutionSupported && _metaSkillsEnabled
+            ? ExecuteMetaSkillCoreAsync(session, skillName, input, ct, callerCredentialContext)
+            : Task.FromResult("Error: Meta skill invocation is disabled by runtime policy.");
+
+    private async Task<string> ExecuteMetaSkillCoreAsync(
         Session session,
         string skillName,
         string? input,
         CancellationToken ct,
         McpCallerCredentialContext? callerCredentialContext)
     {
-        if (!_metaSkillsEnabled)
-            return "Error: Meta skill invocation is disabled by runtime policy.";
-
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&

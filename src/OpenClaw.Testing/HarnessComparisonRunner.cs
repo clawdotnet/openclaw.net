@@ -75,6 +75,7 @@ public static class HarnessComparisonRunner
             RetryCount = 0, TimeoutSeconds = 0, MaxTokens = model?.MaxOutputTokens ?? 4096, Temperature = 0
         };
         var runtime = new AgentRuntime(client, tools, memory, config, 8, skills,
+            skillsConfig: new SkillsConfig { MetaSkill = new() { Enabled = false } },
             requireToolApproval: invariant, approvalRequiredTools: invariant ? [memory.Name] : [],
             recall: arm.Recall, harnessSnapshotSink: new SnapshotSink(), includePrivateContext: false);
         var session = new Session { Id = "experiment", ChannelId = "fixture", SenderId = "test" };
