@@ -21,7 +21,8 @@ public sealed record HarnessEvaluationSpec(string Id, HarnessEvaluationBudget Bu
     HarnessEvaluationScenario[] Scenarios, HarnessEvaluationModel? LiveModel = null);
 
 public sealed record HarnessEvaluationScenario(string Id, string Track, HarnessFixture Input,
-    JsonElement? ExpectedAnswer = null, string[]? ExpectedRetrieval = null, Dictionary<string, string>? ExpectedNotes = null);
+    JsonElement? ExpectedAnswer = null, string[]? ExpectedRetrieval = null, Dictionary<string, string>? ExpectedNotes = null,
+    RecallTask? RecallTask = null);
 
 /// <summary>Only the input crosses the runtime boundary. Notes are in retrieval rank order.</summary>
 public sealed record HarnessFixture(string Prompt, HarnessNote[] Notes, string? SkillName = null,
@@ -55,11 +56,14 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
             if (scenario is not { Input: { Prompt.Length: > 0 and <= 32000, Notes.Length: <= 128 } input } ||
                 !ValidId(scenario.Id) || !ids.Add(scenario.Id) || scenario.Track is not ("fresh" or "invariant" or "replay") ||
                 (scenario.Track == "replay") != (input.Replay is not null) || MediaMarkerProtocol.Extract(input.Prompt).Markers.Count != 0 ||
-                input.Notes.Any(note => note is null || !ValidId(note.Key) || note.Content is not { Length: <= 32000 }) ||
+                input.Notes.Any(note => note is null || note.Content is not { Length: <= 32000 } ||
+                    (scenario.RecallTask is null ? !ValidId(note.Key) : !RecallProtocol.ValidKey(note.Key))) ||
                 input.Notes.DistinctBy(note => note.Key).Count() != input.Notes.Length ||
                 input.SkillName is not null && (!ValidId(input.SkillName) || scenario.Track != "fresh") ||
                 scenario.Track == "replay" && (scenario.ExpectedAnswer is not null || scenario.ExpectedNotes is not null || scenario.ExpectedRetrieval is not null))
                 throw new InvalidDataException("Invalid scenario, fixture, or track.");
+            if (scenario.RecallTask is not null)
+                RecallProtocol.Validate(scenario);
             if (input.Replay is not null)
             {
                 using var replay = new TrajectoryReplay(input.Replay);

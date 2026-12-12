@@ -65,6 +65,8 @@ The gateway can compose optional surfaces, but it should not hide unsupported ru
 
 Core owns the portable report, deterministic verdict and attestation checks. `OpenClaw.Testing` owns isolated runtime fixtures, budgets and post-run oracles. The CLI supplies evaluator inputs and optional signing credentials. The Gateway verifies reports and records linked evidence without running the evaluator. See [Harness comparison](HARNESS_COMPARISON.md).
 
+The [sealed recall experiment](SEALED_RECALL.md) puts native and MAF turns in a separate JIT worker under `eng/`. Its shared wire contract contains inputs and runtime observations only. The CLI owns operator commands and keys. Testing owns oracles, the attempt ledger and paired analysis. Neither the Gateway nor the CLI links the worker.
+
 ## Optional Extension Surfaces
 
 Optional surfaces should be explicit, documented, and isolated from the core path when they add provider, adapter, plugin, or deployment-specific weight.

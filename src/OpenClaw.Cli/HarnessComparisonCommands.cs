@@ -23,9 +23,11 @@ internal static class HarnessComparisonCommands
     {
         try
         {
+            var recall = command.StartsWith("recall-", StringComparison.Ordinal);
             var parsed = CliArgs.Parse(args);
-            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key => key is not
-                ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--mode" or "--signing-key" or "--output")))
+            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key =>
+                key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
+                (recall ? key is not ("--slice" or "--worker") : key is not ("--mode" or "--output"))))
                 throw new InvalidDataException("Unknown or duplicate comparison option.");
             var json = HarnessExperimentJsonContext.Default;
             var spec = Read(parsed.GetOption("--spec"), json.HarnessEvaluationSpec);
@@ -39,6 +41,9 @@ internal static class HarnessComparisonCommands
             var proposal = Read(parsed.GetOption("--candidate"), StrictJson.LearningProposal);
             if (parsed.GetOption("--proposal") is { } id && id != proposal.Id)
                 throw new InvalidDataException("Proposal ID mismatch.");
+
+            if (recall)
+                return await RecallAsync(command["recall-".Length..], parsed, new(baseline, proposal, spec), output, error);
 
             var mode = parsed.GetOption("--mode") ?? "simulated";
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
@@ -86,6 +91,48 @@ internal static class HarnessComparisonCommands
             error.WriteLine("Unable to read comparison inputs, sign report or create output. Check options and file formats.");
         }
         return 2;
+    }
+
+    private static async Task<int> RecallAsync(string phase, CliArgs options, HarnessExperiment experiment,
+        TextWriter output, TextWriter error)
+    {
+        if (options.GetOption("--worker") is not { } distribution || options.GetOption("--slice") is not { } slice ||
+            options.GetOption("--signing-key") is not { } path)
+            throw new InvalidDataException("Recall requires --worker, --slice and --signing-key (public PEM for verify).");
+
+        using var stop = new CancellationTokenSource();
+        void Cancel(object? sender, ConsoleCancelEventArgs e)
+        {
+            e.Cancel = true;
+            stop.Cancel();
+        }
+
+        Console.CancelKeyPress += Cancel;
+        try
+        {
+            using var key = ReadKey(path);
+            var signed = await RecallEvaluation.RunAsync(phase, experiment, slice, distribution, key, stop.Token);
+            if (phase == "pilot")
+            {
+                var result = signed.Report.Result;
+                if (result.Verdict == "accepted")
+                    result = result with { Verdict = "search_only" };
+                output.WriteLine(JsonSerializer.Serialize(result, RecallJson.Default.RecallResult));
+            }
+            else
+                output.WriteLine($"holdout={signed.Report.Binding.HoldoutDigest} attempts={signed.Report.Attempts}");
+            return phase is "accept" or "verify" && signed.Report.Result.Verdict != "accepted" ? 1 : 0;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Never echo holdout content, labels or detailed failures to shared terminals.
+            error.WriteLine($"Recall {phase} failed ({ex.GetType().Name}). Check the private state, bindings, budget and sandbox. An attempted slice cannot be reused.");
+            return 2;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= Cancel;
+        }
     }
 
     private static T Read<T>(string? path, JsonTypeInfo<T> type) where T : class

@@ -16,6 +16,8 @@ public static class HarnessComparisonRunner
     {
         var (candidate, manifest, control, variant) = experiment.Resolve();
         var spec = experiment.Spec;
+        if (spec.Scenarios.Any(s => s.RecallTask is not null))
+            throw new InvalidDataException("Recall tasks require the isolated recall evaluator.");
         if ((liveProvider is null) != (spec.LiveModel is null))
             throw new InvalidDataException("Live execution requires both an explicit provider and a matching model spec.");
 
