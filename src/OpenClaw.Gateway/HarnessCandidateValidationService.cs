@@ -227,7 +227,8 @@ internal sealed class HarnessCandidateValidationService(
             return;
         }
 
-        if (active is not null && active.Description == preview.Description && active.Instructions == preview.Instructions)
+        if (active is not null && active.Description == preview.Description &&
+            active.Instructions.ReplaceLineEndings("\n") == preview.Instructions.ReplaceLineEndings("\n"))
             issues.Add(new("no_effective_change", "The skill edit must change the active description or instructions."));
     }
 
@@ -247,7 +248,11 @@ internal sealed class HarnessCandidateValidationService(
         if (length > MaximumExistingSkillChars)
             return false;
 
-        var current = SkillLoader.PreviewTextManagedSkill(new string(text, 0, length), directory, config.Skills, NullLogger.Instance);
+        var markdown = new string(text, 0, length);
+        if (!HarnessCandidateValidator.HasTextOnlyFrontmatter(markdown.ReplaceLineEndings("\n")))
+            return false;
+
+        var current = SkillLoader.PreviewTextManagedSkill(markdown, directory, config.Skills, NullLogger.Instance);
         return current is not null && current.Name == active.Name && current.Description == active.Description &&
             current.Instructions == active.Instructions;
     }
