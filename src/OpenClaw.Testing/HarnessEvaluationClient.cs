@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using OpenClaw.Agent;
 
 namespace OpenClaw.Testing;
 
@@ -50,8 +51,7 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         if (Requests == 0 && history.Length >= 3 && history[1].Role == ChatRole.User &&
             history[1].Text.StartsWith("[Relevant memory]" + Environment.NewLine, StringComparison.Ordinal))
         {
-            Retrieved = history[1].Text.Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal))
-                .Select(line => line[2..].TrimEnd('\r')).Where(key => input.Notes.Any(note => note.Key == key)).ToArray();
+            Retrieved = GetCompleteRecallKeys(history[1].Text, input.Notes);
         }
 
         // Bound live admission conservatively by UTF-8 bytes plus framing, tools and maximum generation.
@@ -84,6 +84,25 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         OutputTokens += outputCount;
         budget.Charge(inputCount + outputCount);
         return result;
+    }
+
+    private static string[] GetCompleteRecallKeys(string recall, HarnessNote[] notes)
+    {
+        var delivered = new List<string>();
+        var noteBlock = new StringBuilder();
+        foreach (var note in notes)
+        {
+            if (AgentPromptContextAssembler.NormalizeRecallNoteContent(note.Content).Length >
+                AgentPromptContextAssembler.MaxRecallNoteChars)
+                continue;
+
+            noteBlock.Clear();
+            AgentPromptContextAssembler.AppendRecallNote(noteBlock, new() { Key = note.Key, Content = note.Content });
+            // The assembler trims the final newline, so compare the complete fenced block without it.
+            if (recall.Contains("\n" + noteBlock.ToString().TrimEnd('\r', '\n'), StringComparison.Ordinal))
+                delivered.Add(note.Key);
+        }
+        return delivered.ToArray();
     }
 
     private ChatResponse Simulate(ChatMessage[] history)

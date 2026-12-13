@@ -9,6 +9,7 @@ using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
+using OpenClaw.Core.Skills;
 using OpenClaw.Gateway;
 using OpenClaw.Testing;
 using Xunit;
@@ -27,11 +28,18 @@ public sealed class HarnessComparisonTests : IDisposable
     internal static HarnessExperiment CreateRecallExperiment() => Experiment([Fix]);
 
     private static HarnessExperiment Experiment(HarnessEvaluationScenario[] scenarios,
-        HarnessEvaluationBudget? budget = null, HarnessEvaluationModel? live = null, HarnessCandidateEdit? edit = null)
+        HarnessEvaluationBudget? budget = null, HarnessEvaluationModel? live = null, HarnessCandidateEdit? edit = null,
+        HarnessCandidateSkill? existingSkill = null)
     {
         var recall = new MemoryRecallConfig { Enabled = true, MaxNotes = 2 };
-        var snapshot = new HarnessSnapshotBuilder("native").AddSetting("memory.recall", HarnessCanonicalJson.Canonicalize(
-            JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig))).Build();
+        var builder = new HarnessSnapshotBuilder("native").AddSetting("memory.recall", HarnessCanonicalJson.Canonicalize(
+            JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig)));
+        if (existingSkill is not null)
+        {
+            var skill = SkillLoader.PreviewTextManagedSkill(existingSkill.Markdown, "fixture", new SkillsConfig(), NullLogger.Instance)!;
+            builder.AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions);
+        }
+        var snapshot = builder.Build();
         var spec = new HarnessEvaluationSpec("corpus", budget ?? Budget, scenarios, live);
         var request = new HarnessCandidateRequest
         {
@@ -46,11 +54,44 @@ public sealed class HarnessComparisonTests : IDisposable
         };
         var result = HarnessCandidateValidator.Validate(request, HarnessExperiment.Manifest(spec));
         Assert.True(result.Result.IsValid, string.Join(",", result.Result.Issues.Select(i => i.Code)));
-        return new(new(snapshot, recall), new LearningProposal
+        return new(new(snapshot, recall, existingSkill), new LearningProposal
         {
             Id = "lp_test", Kind = LearningProposalKind.HarnessChange,
             HarnessEvolution = new() { Candidate = result.Candidate }
         }, spec);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenRecallBudgetCutsNoteBody_ShouldScoreRetrievalRegression()
+    {
+        var scenario = new HarnessEvaluationScenario("cut-note", "fresh",
+            Input with { Notes = [new("one", "Complete."), new("two", new string('x', 500) + " Important fact.")] },
+            ExpectedRetrieval: ["one", "two"]);
+        var edit = new HarnessCandidateEdit
+        {
+            Component = "memory", ApplyMode = "config_patch", Recall = new() { MaxChars = 400 }
+        };
+
+        var report = await HarnessComparisonRunner.RunAsync(Experiment([scenario], edit: edit), ct: Ct);
+
+        var pair = Assert.Single(report.Scenarios);
+        Assert.Equal("pass", pair.Baseline.Outcome);
+        Assert.Equal("retrieval", pair.Candidate.Detail);
+        Assert.Equal("regressed", report.Verdict);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenExistingSkillHasALink_ShouldCompareTheVerifiedBaseline()
+    {
+        var baseline = new HarnessCandidateSkill("short", "---\nname: short\ndescription: Short answer\n---\nRead the [guide](guide.md).");
+        var candidate = baseline with { Markdown = "---\nname: short\ndescription: Short answer\n---\nRespond briefly." };
+        var scenario = new HarnessEvaluationScenario("text", "fresh", Input with { SkillName = "short" });
+        var edit = new HarnessCandidateEdit { Component = "skills", ApplyMode = "skill_update", Skill = candidate };
+
+        var report = await HarnessComparisonRunner.RunAsync(Experiment([scenario], edit: edit, existingSkill: baseline), ct: Ct);
+
+        Assert.Equal("complete", report.Completion);
+        Assert.Equal("unscored", Assert.Single(report.Scenarios).Candidate.Outcome);
     }
 
     [Fact]
@@ -319,7 +360,10 @@ public sealed class HarnessComparisonTests : IDisposable
         var bundle = await Import(envelope);
         Assert.NotNull(bundle);
         Assert.Equal(proposal.Id, bundle.LearningProposalId);
-        Assert.Equal(bundle.Id, (await Import(envelope))!.Id);
+        await evidence.AddItemAsync(bundle.Id, new EvidenceItem { Kind = EvidenceItemKinds.Note, Title = "Operator annotation" }, Ct);
+        var importedAgain = await Import(envelope);
+        Assert.Equal(bundle.Id, importedAgain!.Id);
+        Assert.Equal(2, importedAgain.Items.Count);
         Assert.Single(await evidence.ListAsync(new EvidenceBundleListQuery { LearningProposalId = proposal.Id }, Ct));
         Assert.Equal(bundle.Id, (await ledger.GetAsync("gov_" + envelope.Digest, Ct))!.EvidenceBundleId);
         Assert.Equal(LearningProposalStatus.Pending, (await learning.GetAsync(proposal.Id, Ct))!.Status);

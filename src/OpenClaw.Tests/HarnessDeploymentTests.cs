@@ -104,6 +104,8 @@ public sealed class HarnessDeploymentTests : IDisposable
         Assert.Null(reviewed!.HarnessApplication);
         var staged = (await Apply()).HarnessApplication!;
         Assert.Equal("restart_required", staged.State);
+        Assert.NotNull(await _evidence.AddItemAsync("evb_" + binding.EvaluationDigest,
+            new EvidenceItem { Kind = EvidenceItemKinds.Note, Title = "Additional operator evidence" }, Ct));
         Assert.Empty(original.LoadedSkills);
         Assert.Equal(binding.BaseSnapshotId, original.CurrentHarnessSnapshotId);
         Assert.Equal(staged, (await Apply()).HarnessApplication);

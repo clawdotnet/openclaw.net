@@ -334,7 +334,11 @@ internal static partial class AdminEndpoints
             {
                 var body = await ReadJsonBodyAsync(ctx, HarnessComparisonJson.HarnessComparisonEnvelope, 256 * 1024);
                 if (body.Failure is not null)
+                {
+                    RecordOperatorAudit(ctx, operations, auth, "harness_comparison_import", id,
+                        "Rejected invalid or untrusted comparison evidence.", success: false, before: null, after: null);
                     return body.Failure;
+                }
                 if (body.Value is not null && await HarnessComparisonImport.ImportAsync(id, body.Value,
                     startup.Config.Learning, learningService, runtime.AgentRuntime, services.EvidenceBundles,
                     services.GovernanceLedger, EndpointHelpers.GetOperatorActorId(ctx, auth), ctx.RequestAborted) is { } bundle)
@@ -348,6 +352,8 @@ internal static partial class AdminEndpoints
             {
                 // Do not echo evaluator key material or malformed report contents.
             }
+            RecordOperatorAudit(ctx, operations, auth, "harness_comparison_import", id,
+                "Rejected invalid or untrusted comparison evidence.", success: false, before: null, after: null);
             return Results.BadRequest(new MutationResponse { Success = false, Error = "Invalid or untrusted harness comparison." });
         });
 

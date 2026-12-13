@@ -210,11 +210,10 @@ internal sealed class HarnessDeploymentService(
             throw new HarnessDeploymentConflictException("Managed instructions require verified tool approval.");
 
         var bundle = await evidence.GetAsync("evb_" + approval.EvaluationDigest, ct);
-        if (bundle?.LearningProposalId != proposal.Id || bundle.Items is not [{ RedactedPayload: { } json }] ||
-            JsonSerializer.Deserialize(json, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } envelope ||
-            envelope.Digest != approval.EvaluationDigest || !HarnessComparison.Verify(envelope, proposal.Id, candidate, spec, key) ||
-            envelope.Report.Verdict != "improved" ||
-            envelope.Report.Scenarios.Any(p => p.Candidate.Outcome is not ("pass" or "compatible")) ||
+        if (bundle?.LearningProposalId != proposal.Id || !HarnessComparisonImport.StoredReports(bundle).Any(envelope =>
+            envelope.Digest == approval.EvaluationDigest && HarnessComparison.Verify(envelope, proposal.Id, candidate, spec, key) &&
+            envelope.Report.Verdict == "improved" &&
+            envelope.Report.Scenarios.All(pair => pair.Candidate.Outcome is "pass" or "compatible")) ||
             await ledger.GetAsync("gov_" + approval.EvaluationDigest, ct) is not
                 { ActionType: "harness_comparison_import", Status: "active", Decision: "approved" } import ||
             import.EvidenceBundleId != bundle.Id || import.LearningProposalId != proposal.Id)
