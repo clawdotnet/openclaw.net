@@ -61,6 +61,7 @@ public sealed record HarnessTurnAttribution
     public required string TurnId { get; init; }
     public string? ParentTurnId { get; init; }
     public string? ResumeCheckpointId { get; init; }
+    public bool ResumedFromMetaCheckpoint { get; init; }
     public string? HarnessSnapshotId { get; init; }
     public required string Kind { get; init; }
     public required string Status { get; init; }

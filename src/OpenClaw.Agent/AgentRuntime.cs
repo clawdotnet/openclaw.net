@@ -1480,6 +1480,8 @@ public sealed class AgentRuntime : IAgentRuntime
             }
         }
         using var attribution = _harnessIdentity?.Begin(session, "meta", ct, observedGeneration: observedGeneration);
+        if (attribution is not null)
+            attribution.ResumedFromMetaCheckpoint = resumedFromCheckpoint;
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -1857,6 +1859,7 @@ public sealed class AgentRuntime : IAgentRuntime
                         }
 
                         var stepSw = Stopwatch.StartNew();
+                        turnCtx.MarkUnauditedHarnessSkillExecution();
                         var skillExecResult = await ExecuteMetaSkillExecStepWithPolicyAsync(
                             delegatedSkill,
                             step,

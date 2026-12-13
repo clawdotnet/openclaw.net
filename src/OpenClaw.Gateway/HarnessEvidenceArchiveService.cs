@@ -134,8 +134,10 @@ internal sealed class HarnessEvidenceArchiveService(
             {
                 gaps.Add("exchange_boundary_missing:" + id);
             }
-            if (turn.ResumeCheckpointId is not null)
+            if (turn.ResumeCheckpointId is not null || turn.ResumedFromMetaCheckpoint)
                 gaps.Add("prior_checkpoint_exchange_required:" + id);
+            if (expected.HasUnauditedSkillExecution)
+                gaps.Add("skill_execution_not_audited:" + id);
 
             var ownedUsage = trace.Usage.Where(item => item.HarnessTurnId == id).ToArray();
             if (ownedUsage.Length != expected.Usage ||

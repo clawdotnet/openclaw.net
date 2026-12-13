@@ -117,6 +117,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public string? SnapshotId => start.SnapshotId;
         public string? ResumeCheckpointId { get; set; }
+        public bool ResumedFromMetaCheckpoint { get; set; }
 
         public void Dispose()
         {
@@ -137,6 +138,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                 HarnessSnapshotId = SnapshotId,
                 Kind = kind,
                 ResumeCheckpointId = ResumeCheckpointId,
+                ResumedFromMetaCheckpoint = ResumedFromMetaCheckpoint,
                 Status = status,
                 Evidence = captureEvidence
                     ? _context?.GetHarnessEvidence(elapsed, ct.IsCancellationRequested) ?? new HarnessEvidenceCounts

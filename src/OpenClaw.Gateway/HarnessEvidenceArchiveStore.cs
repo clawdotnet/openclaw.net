@@ -9,7 +9,8 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
 {
     internal const int MaxTraceBytes = 4 * 1024 * 1024;
     private const int MaxManifestBytes = 64 * 1024;
-    private const int MaxOutcomeBytes = 256 * 1024;
+    // A 2,000 UTF-16 code-unit note can require 12,000 bytes after JSON escaping.
+    private const int MaxOutcomeBytes = 1024 * 1024;
     private const int MaxOutcomes = 64;
     private const UnixFileMode FileModePrivate = UnixFileMode.UserRead | UnixFileMode.UserWrite;
     private const UnixFileMode DirectoryModePrivate = FileModePrivate | UnixFileMode.UserExecute;
