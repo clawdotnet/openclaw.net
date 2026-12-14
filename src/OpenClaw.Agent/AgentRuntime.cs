@@ -339,7 +339,8 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        using var attribution = contractBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn");
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
@@ -354,7 +355,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _logger?.LogInformation("[{CorrelationId}] Turn start session={SessionId} channel={ChannelId}",
             turnCtx.CorrelationId, session.Id, session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             AppendContractSnapshot(session, "budget_exceeded");
             LogTurnComplete(turnCtx);
@@ -676,7 +677,8 @@ public sealed class AgentRuntime : IAgentRuntime
 
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
-        using var attribution = _harnessIdentity?.Begin(session, "turn");
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        using var attribution = contractBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn");
         var turnCtx = new TurnContext
         {
             HarnessSnapshotId = attribution?.SnapshotId,
@@ -691,7 +693,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _logger?.LogInformation("[{CorrelationId}] Streaming turn start session={SessionId} channel={ChannelId}",
             turnCtx.CorrelationId, session.Id, session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             yield return AgentStreamEvent.ErrorOccurred(contractBudgetMessage, "contract_budget_exceeded");
             yield return AgentStreamEvent.Complete();
