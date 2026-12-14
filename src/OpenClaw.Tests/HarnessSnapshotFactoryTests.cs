@@ -70,6 +70,7 @@ public sealed class HarnessSnapshotFactoryTests
         Assert.Contains("duplicate_tool_names", snapshot.MissingInputs);
         Assert.Contains("invalid_tool_schema", snapshot.MissingInputs);
         Assert.Contains("turn_overrides", snapshot.MissingInputs);
+        Assert.Contains("model_profiles", snapshot.MissingInputs);
         Assert.Equal(baseline.Inputs.Select(input => (input.Kind, input.Name, input.ContentSha256)),
             snapshot.Inputs.Select(input => (input.Kind, input.Name, input.ContentSha256)));
         var json = JsonSerializer.Serialize(snapshot, CoreJsonContext.Default.HarnessSnapshot);
