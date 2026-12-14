@@ -47,7 +47,7 @@ internal sealed class HarnessCandidateValidationService(
         {
             ct.ThrowIfCancellationRequested();
             if (edit.Skill is { } skill)
-                ValidateSkill(skill, runtime.LoadedSkills, snapshot, issues);
+                ValidateSkill(skill, runtime, snapshot, issues);
             else
                 ValidateRecall(edit.Recall!, snapshot, issues);
         }
@@ -113,7 +113,7 @@ internal sealed class HarnessCandidateValidationService(
         }
     }
 
-    private void ValidateSkill(HarnessCandidateSkill edit, IReadOnlyList<SkillDefinition> activeSkills,
+    private void ValidateSkill(HarnessCandidateSkill edit, IAgentRuntime runtime,
         HarnessSnapshot snapshot, List<HarnessCandidateValidationIssue> issues)
     {
         if (ProtectedSkillNames.Contains(edit.Name))
@@ -149,7 +149,7 @@ internal sealed class HarnessCandidateValidationService(
 
         try
         {
-            ValidateManagedSkillLocation(edit, activeSkills, snapshot, issues);
+            ValidateManagedSkillLocation(edit, runtime, snapshot, issues);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
@@ -157,7 +157,7 @@ internal sealed class HarnessCandidateValidationService(
         }
     }
 
-    private void ValidateManagedSkillLocation(HarnessCandidateSkill edit, IReadOnlyList<SkillDefinition> activeSkills,
+    private void ValidateManagedSkillLocation(HarnessCandidateSkill edit, IAgentRuntime runtime,
         HarnessSnapshot snapshot, List<HarnessCandidateValidationIssue> issues)
     {
         var configuredRoot = SkillLoader.ResolveManagedRoot(config.Skills.Load, NullLogger.Instance);
@@ -169,8 +169,8 @@ internal sealed class HarnessCandidateValidationService(
 
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(configuredRoot));
         var directory = Path.Join(root, edit.Name);
-        var active = activeSkills.FirstOrDefault(skill => string.Equals(skill.Name, edit.Name, StringComparison.OrdinalIgnoreCase));
-        if (active is not null && (active.Source != SkillSource.Managed ||
+        var active = runtime.LoadedSkills.FirstOrDefault(skill => string.Equals(skill.Name, edit.Name, StringComparison.OrdinalIgnoreCase));
+        if (runtime.IsManagedSkillShadowed(edit.Name) || active is not null && (active.Source != SkillSource.Managed ||
             !string.Equals(Path.GetFullPath(active.Location), directory, StringComparison.Ordinal)))
         {
             issues.Add(new("protected_skill_name", "The target is already claimed by a skill outside the managed location."));
@@ -282,7 +282,7 @@ internal sealed class HarnessCandidateValidationService(
     private static bool ContainsResourceReference(string markdown)
     {
         var normalized = markdown.Replace('\\', '/');
-        return normalized.Contains("../", StringComparison.Ordinal) ||
+        if (normalized.Contains("../", StringComparison.Ordinal) ||
             normalized.Contains("{baseDir}", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("references/", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("scripts/", StringComparison.OrdinalIgnoreCase) ||
@@ -290,7 +290,21 @@ internal sealed class HarnessCandidateValidationService(
             normalized.Contains("][", StringComparison.Ordinal) ||
             normalized.Contains("]:", StringComparison.Ordinal) ||
             normalized.Contains("<a ", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase);
+            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<script", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("://", StringComparison.Ordinal))
+            return true;
+
+        return normalized.Split([' ', '\r', '\n', '\t', '"', '\'', '(', ')', '[', ']', '<', '>', '='],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Any(static item =>
+            {
+                var token = item.AsSpan().Trim('`');
+                return token.Length > 1 && token[0] == '/' ||
+                    token.StartsWith("./", StringComparison.Ordinal) ||
+                    token.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
+                    token.Length > 3 && char.IsAsciiLetter(token[0]) && token[1] == ':' && token[2] == '/';
+            });
     }
 
     private static FileAttributes? TryGetAttributes(string path)

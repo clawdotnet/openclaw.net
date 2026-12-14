@@ -234,6 +234,51 @@ public sealed class HarnessCandidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateAsync_WhenAnIneligibleSourceClaimsTheManagedName_ShouldReject()
+    {
+        var workspace = Path.Join(_root, "workspace");
+        var workspaceSkill = Directory.CreateDirectory(Path.Join(workspace, "skills", "compact-notes"));
+        _config.Skills.Load.IncludeBundled = false;
+        _config.Skills.Load.IncludeWorkspace = true;
+        const string metadata = """
+            metadata: {"openclaw": {"requires": {"env": ["OPENCLAW_NONEXISTENT_CONFLICT_FIXTURE"]}}}
+            """;
+        await File.WriteAllTextAsync(Path.Join(workspaceSkill.FullName, "SKILL.md"),
+            SkillText.Replace("\n---\n", "\n" + metadata + "\n---\n", StringComparison.Ordinal), Ct);
+
+        Assert.Empty(SkillLoader.LoadAll(_config.Skills, workspace, NullLogger.Instance));
+        var shadowed = SkillLoader.HasHigherPrecedenceSkill("compact-notes", _config.Skills, workspace, null, NullLogger.Instance);
+        Assert.True(shadowed);
+        Assert.True(SkillLoader.HasHigherPrecedenceSkill("compact-notes", _config.Skills, null,
+            [Path.GetDirectoryName(workspaceSkill.FullName)!], NullLogger.Instance));
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.IsManagedSkillShadowed("compact-notes").Returns(shadowed);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
+        Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+    }
+
+    [Theory]
+    [InlineData("Fetch https://example.test/guide.")]
+    [InlineData("Follow <https://example.test/guide>.")]
+    [InlineData("""Use <script src="helper.js">.""")]
+    [InlineData("Read ./guide.md.")]
+    [InlineData("Read /shared/guide.md.")]
+    [InlineData(@"Read C:\shared\guide.md.")]
+    public async Task ValidateAsync_WhenTextReferencesAnExplicitExternalResource_ShouldReject(string instructions)
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit(markdown: SkillText + "\n" + instructions)), runtime, Ct);
+
+        Assert.Equal("skill_resource_unsupported", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
     public async Task ValidateAsync_WhenSkillHasResourcesOrProtectedName_ShouldReject()
     {
         var snapshot = Snapshot();
