@@ -33,7 +33,7 @@ The session retains up to 128 terminal attribution records. `stable` means the o
 
 The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them, and trajectory exports do not include turn IDs, invocation IDs, or terminal attribution statuses. Other authorized session, usage, and diagnostic views may expose the correlation IDs carried by their underlying records. A failed definition reload leaves subsequent attribution incomplete and logs a warning until the next successful capture; it does not reuse an ID for a potentially changed definition.
 
-Enable the optional [harness evidence archive](HARNESS_EVIDENCE_ARCHIVE.md) to retain a private, joined copy of evidence for a turn and inspect gaps in its capture.
+Enable the optional [harness evidence archive](HARNESS_EVIDENCE_ARCHIVE.md) to retain a private, joined copy of evidence for a turn and inspect gaps in its capture. Two calls with the same definition can see different tools or skills. Use the [per-call evidence](HARNESS_EVIDENCE_ARCHIVE.md#per-call-evidence) to compare what the runtime advertised after filtering.
 
 ## Private storage
 
@@ -58,6 +58,6 @@ Use one store instance for writes to a dedicated application-owned directory. Ea
 | Tool presets and per-session toolsets | — | Missing | Report `tool_presets`. |
 | Delegation profiles and sub-agent runtimes | — | Missing | Report `delegation_profiles` and mark delegated runs unattributed. |
 | Dynamic plugin hooks | — | Missing | Report `plugin_hooks`. |
-| Route prompt override, response mode, audience prompt, skill projection and advertised toolset | — | Missing | Report `turn_overrides`. A later change will record these separately from the definition hash. |
+| Route prompt override, response mode, audience prompt, skill projection and advertised toolset | — | Missing | Report `turn_overrides`. The optional evidence archive records the advertised tool declarations and visible skill IDs separately. Prompt overrides, projection text and provider-side changes remain outside this digest. |
 | Skill metadata and other runtime settings | — | Missing | Report `skill_runtime_metadata`, `skill_locations` when skills are present, and `other_runtime_settings`. |
 | Credentials, endpoints, filesystem paths, timestamps and counters | — | Excluded from the hash | Keep secrets out of structured inputs. |
