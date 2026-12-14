@@ -24,6 +24,62 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     private readonly RecordingSink _sink = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenSavedSamplingDefaultsChange_ShouldKeepStartupOptionsUntilRestart(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test", MaxTokens = 900, Temperature = 0.3f };
+        var provider = new Provider
+        {
+            OnCall = (_, options) =>
+            {
+                Assert.Equal(900, options.MaxOutputTokens);
+                Assert.Equal(0.3f, options.Temperature);
+                return Task.CompletedTask;
+            }
+        };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, llm: llm);
+        var snapshotId = runtime.CurrentHarnessSnapshotId;
+        llm.MaxTokens = 1600;
+        llm.Temperature = 0.7f;
+        var session = NewSession();
+
+        Assert.Equal("done", await runtime.RunAsync(session, "check sampling", Ct));
+        var attribution = Assert.Single(session.HarnessTurnAttributions!);
+        Assert.Equal(HarnessTurnAttributionStatuses.Stable, attribution.Status);
+        Assert.Equal(snapshotId, attribution.HarnessSnapshotId);
+        Assert.NotEqual(snapshotId, CreateRuntime(services, new Provider(), maf, enabled: true, llm: llm).CurrentHarnessSnapshotId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Run_WhenContractRejectsAtEntry_ShouldNotCreateAnAttribution(bool maf, bool streaming)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var provider = new Provider { OnCall = (_, _) => throw new InvalidOperationException("A rejected turn cannot call the model.") };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, isContractBudgetSpent: _ => true);
+        var session = NewSession();
+        session.ContractPolicy = new ContractPolicy { Id = "spent-contract" };
+
+        if (streaming)
+        {
+            await foreach (var _ in runtime.RunStreamingAsync(session, "no remaining budget", Ct)) { }
+        }
+        else
+        {
+            Assert.Contains("budget", await runtime.RunAsync(session, "no remaining budget", Ct), StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Empty(session.HarnessTurnAttributions ?? []);
+        Assert.Empty(session.History);
+        Assert.Empty(_usage.RecentTurns(session.Id));
+    }
+
     [Fact]
     public void Begin_WhenGenerationChangesAfterPlanLookup_ShouldRetainObservedSnapshotAndMarkMixed()
     {
@@ -362,13 +418,14 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
 
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
-        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false)
+        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, LlmProviderConfig? llm = null,
+        Func<Session, bool>? isContractBudgetSpent = null)
     {
         var client = Substitute.For<IChatClient>();
         var memory = new FileMemoryStore(_storage, 4);
         var config = new GatewayConfig
         {
-            Llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
+            Llm = llm ?? new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
             Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
             {
@@ -386,7 +443,8 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             return new AgentRuntime(client, tools, memory, config.Llm, maxHistoryTurns: 20, providerUsage: _usage,
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
-                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config);
+                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config,
+                isContractTokenBudgetExceeded: isContractBudgetSpent);
         }
 
         var options = Options.Create(new MafOptions { EnableStreaming = true });
@@ -414,6 +472,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             ApprovalRequiredTools = [],
             ToolAuditLog = _audit,
             TurnTokenUsageObserver = usageObserver,
+            IsContractTokenBudgetExceeded = isContractBudgetSpent,
             HarnessSnapshotSink = enabled ? _sink : null
         });
     }

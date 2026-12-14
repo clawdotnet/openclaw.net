@@ -51,7 +51,8 @@ Use one store instance for writes to a dedicated application-owned directory. Ea
 | Registered tools | `tool` / tool name | Definition | Use descriptions and parameter/output schemas where available. |
 | Compiled tool hooks | `hook` / `order` | Definition | Type names in registration order. |
 | Runtime build | `setting` / `runtime.version` | Definition when available | Record gaps in build provenance. |
-| Provider, model, fallbacks, max tokens and temperature | `setting` / `llm.*` | Definition | Exclude credentials, endpoints, and headers. Record actual provider and model used as turn provenance. |
+| Base provider, model, fallbacks, maximum tokens and temperature | `setting` / `llm.*` | Definition | These are base defaults, not selected profile settings. Both runtimes take base maximum tokens and temperature at startup; admin changes to those defaults require a restart. Exclude credentials, endpoints, and headers. |
+| Model profiles and their overrides | — | Missing | Report `model_profiles`. Use actual provider and model from turn usage as separate provenance; a snapshot alone does not verify the effective profile. |
 | History, iteration, compaction, approval, parallelism and tool timeout settings | `setting` / `runtime.*` | Definition | Effective scalar values. The MAF manifest marks runtime parallelism as missing. |
 | Memory recall configuration | `setting` / `memory.recall` | Definition | Canonical JSON of the typed recall settings. |
 | Turn routing policy | — | Missing | Report `routing_policy`. |
