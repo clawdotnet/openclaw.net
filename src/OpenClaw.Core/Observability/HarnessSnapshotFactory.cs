@@ -53,6 +53,7 @@ public static class HarnessSnapshotFactory
             .AddSetting("memory.recall", settings.Recall is null ? "null" : HarnessCanonicalJson.Canonicalize(
                 JsonSerializer.Serialize(settings.Recall, CoreJsonContext.Default.MemoryRecallConfig)))
             .MarkMissing("routing_policy")
+            .MarkMissing("model_profiles")
             .MarkMissing("tool_presets")
             .MarkMissing("delegation_profiles")
             .MarkMissing("plugin_hooks")
