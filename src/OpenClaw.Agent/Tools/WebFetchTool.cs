@@ -96,7 +96,11 @@ public sealed partial class WebFetchTool : ITool, IDisposable
         }
         """;
 
-    public async ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+    public ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+        => ExecuteObservedAsync(argumentsJson, ct, null);
+
+    internal async ValueTask<string> ExecuteObservedAsync(string argumentsJson, CancellationToken ct,
+        Action<HarnessToolEvidence>? observe)
     {
         using var args = JsonDocument.Parse(argumentsJson);
         var url = args.RootElement.GetProperty("url").GetString()!;
@@ -218,6 +222,9 @@ public sealed partial class WebFetchTool : ITool, IDisposable
                     var totalRead = (int)ms.Length;
                     var raw = Encoding.UTF8.GetString(ms.GetBuffer(), 0, totalRead);
                     var truncated = totalRead == maxBytes;
+                    var declaredBytes = observe is null ? null : response.Content.Headers.ContentLength;
+                    var partial = observe is not null && (response.StatusCode == HttpStatusCode.PartialContent ||
+                        response.Content.Headers.ContentRange is not null || declaredBytes > totalRead);
 
                     // Format-aware content processing
                     string text;
@@ -239,11 +246,17 @@ public sealed partial class WebFetchTool : ITool, IDisposable
                     {
                         text = text.Substring(0, maxLength);
                         truncated = true;
+                        partial = true;
                     }
 
                     var urlLine = current.ToString();
                     var redirectNote = redirects > 0 ? $" (redirected from {url})" : "";
                     var header = $"URL: {urlLine}{redirectNote}\nContent-Type: {contentType}\nFormat: {format}\nLength: {text.Length} chars{(truncated ? " (truncated)" : "")}\n\n";
+                    // At the byte cap, a stream without a known length cannot prove EOF.
+                    if (partial)
+                        observe?.Invoke(new(HarnessToolEvidence.Partial));
+                    else if (!truncated || declaredBytes == totalRead)
+                        observe?.Invoke(new(HarnessToolEvidence.Complete));
                     return header + text;
                 }
                 finally

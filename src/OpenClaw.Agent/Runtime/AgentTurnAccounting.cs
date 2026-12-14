@@ -114,7 +114,8 @@ internal sealed class AgentTurnAccounting
         TimeSpan elapsed,
         IReadOnlyList<ChatMessage> messages,
         LlmExecutionResult executionResult,
-        int skillPromptLength)
+        int skillPromptLength,
+        HarnessCallExposure? exposure = null)
     {
         var response = executionResult.Response;
         var inputTokens = response.Usage?.InputTokenCount ?? 0;
@@ -145,7 +146,7 @@ internal sealed class AgentTurnAccounting
                 ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, inputTokens, skillPromptLength)
                 : new InputTokenComponentEstimate(),
             isEstimated: isUsageEstimated,
-            turnCtx: turnCtx);
+            turnCtx: turnCtx, exposure: exposure.WithModel(response.ModelId));
     }
 
     public void RecordStreamingTurnUsage(
@@ -238,7 +239,8 @@ internal sealed class AgentTurnAccounting
         long cacheWriteTokens,
         InputTokenComponentEstimate estimatedInputTokensByComponent,
         bool isEstimated,
-        TurnContext turnCtx)
+        TurnContext turnCtx,
+        HarnessCallExposure? exposure = null)
     {
         var record = new TurnTokenUsageRecord
         {
@@ -246,6 +248,7 @@ internal sealed class AgentTurnAccounting
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessCallOrdinal = turnCtx.NextHarnessUsageOrdinal(),
+            HarnessExposure = exposure,
             SessionId = session.Id,
             ChannelId = session.ChannelId,
             ProviderId = providerId,

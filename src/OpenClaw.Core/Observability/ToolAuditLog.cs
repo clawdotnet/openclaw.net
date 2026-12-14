@@ -13,6 +13,8 @@ public sealed record ToolAuditEntry
     public string? HarnessTurnId { get; init; }
     public string? HarnessInvocationId { get; init; }
     public int? HarnessAuditOrdinal { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Models.HarnessToolEvidence? HarnessResult { get; init; }
     public required DateTimeOffset TimestampUtc { get; init; }
     public required string ToolName { get; init; }
     public required string SessionId { get; init; }

@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace OpenClaw.Core.Models;
 
 public sealed record HarnessEvidenceCounts
@@ -41,6 +43,8 @@ public sealed record HarnessEvidenceToolAudit
     public required string TurnId { get; init; }
     public string? HarnessSnapshotId { get; init; }
     public required string ToolName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessToolEvidence? HarnessResult { get; init; }
     public int? AuditOrdinal { get; init; }
     public required DateTimeOffset TimestampUtc { get; init; }
     public double DurationMs { get; init; }

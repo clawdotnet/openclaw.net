@@ -14,6 +14,43 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     private static readonly string TurnId = new('a', 32);
     private static readonly string InvocationId = new('b', 32);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureAsync_WhenReadingAuditFiles_ShouldKeepOnlyValidExposureAndCoverage(bool malformed)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = BuildSession(snapshot.Id);
+        var digest = HarnessCallExposure.Digest("fixture");
+        var tools = new[] { new HarnessAdvertisedTool(digest, digest, digest, null) };
+        var exposure = new HarnessCallExposure(HarnessCallExposure.ToolsetDigest(tools), tools, [digest],
+            malformed ? "/private/model" : digest);
+        using (var usage = new TurnTokenUsageAuditLog(Path.Join(_root, "audit", "turn-token-usage.jsonl")))
+        {
+            usage.RecordTurn(Usage(snapshot.Id, TurnId, 1) with { HarnessExposure = exposure });
+            usage.RecordTurn(Usage(snapshot.Id, TurnId, 2));
+        }
+        using (var audit = new ToolAuditLog(Path.Join(_root, "audit", "tool-audit.jsonl")))
+            audit.Record(Audit(snapshot.Id, TurnId, InvocationId) with
+            {
+                ToolName = "read_file",
+                HarnessResult = new(malformed ? "/private/output" : "partial")
+            });
+
+        using var empty = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), empty);
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Equal(malformed ? null : exposure.ToolsetSha256, run.Trace.Usage[0].HarnessExposure?.ToolsetSha256);
+        Assert.Null(run.Trace.Usage[1].HarnessExposure);
+        Assert.Equal(malformed ? null : "partial", Assert.Single(run.Trace.ToolAudits).HarnessResult?.DataCoverage);
+        Assert.DoesNotContain("/private/", JsonSerializer.Serialize(run, CoreJsonContext.Default.HarnessEvidenceRun));
+        Assert.Equal(HarnessEvidenceOutcomeKinds.Unknown, Assert.Single(run.Outcomes).Kind);
+    }
+
     [Fact]
     public async Task CaptureAsync_WhenRetainedSourcesOverlap_ShouldJoinExactIdsAndKeepRawEvidenceSanitized()
     {

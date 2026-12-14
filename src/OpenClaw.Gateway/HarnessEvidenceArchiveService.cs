@@ -261,6 +261,7 @@ internal sealed class HarnessEvidenceArchiveService(
 
     private TurnTokenUsageRecord SanitizeUsage(TurnTokenUsageRecord usage) => usage with
     {
+        HarnessExposure = usage.HarnessExposure is { } exposure && exposure.IsValid() ? exposure : null,
         ChannelId = Clean(usage.ChannelId),
         CorrelationId = CleanOptional(usage.CorrelationId),
         ProviderId = Clean(usage.ProviderId),
@@ -274,6 +275,8 @@ internal sealed class HarnessEvidenceArchiveService(
         HarnessSnapshotId = audit.HarnessSnapshotId,
         ToolName = Clean(audit.ToolName),
         AuditOrdinal = audit.HarnessAuditOrdinal,
+        HarnessResult = !audit.Failed && !audit.TimedOut && audit.HarnessResult is { } result &&
+            result.IsValidFor(audit.ToolName) ? result : null,
         TimestampUtc = audit.TimestampUtc,
         DurationMs = audit.DurationMs,
         Failed = audit.Failed,

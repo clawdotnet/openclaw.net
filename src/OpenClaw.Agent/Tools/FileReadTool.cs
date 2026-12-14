@@ -16,7 +16,11 @@ public sealed class FileReadTool : ITool
     public string Description => "Read the contents of a file from the local filesystem. For large files, use start_line and max_lines to read in chunks.";
     public string ParameterSchema => """{"type":"object","properties":{"path":{"type":"string","description":"Absolute or relative file path"},"start_line":{"type":"integer","description":"1-based line number to start reading from (default: 1)","default":1},"max_lines":{"type":"integer","description":"Maximum number of lines to read (default: 500, max: 5000)","default":500}},"required":["path"]}""";
 
-    public async ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+    public ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+        => ExecuteObservedAsync(argumentsJson, ct, null);
+
+    internal async ValueTask<string> ExecuteObservedAsync(string argumentsJson, CancellationToken ct,
+        Action<HarnessToolEvidence>? observe)
     {
         using var args = System.Text.Json.JsonDocument.Parse(argumentsJson);
         var path = args.RootElement.GetProperty("path").GetString()!;
@@ -81,6 +85,9 @@ public sealed class FileReadTool : ITool
             sb.Append($"\n[End of file. Showed lines {startLine}-{startLine + read - 1} of {totalLines} total.]");
         }
 
+        // Coverage describes the entire source, even when this page reached EOF.
+        observe?.Invoke(new(startLine == 1 && read == totalLines
+            ? HarnessToolEvidence.Complete : HarnessToolEvidence.Partial));
         return sb.ToString();
     }
 }
