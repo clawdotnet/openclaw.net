@@ -70,7 +70,11 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
             durable.RecordTurn(Usage(snapshot.Id, new string('d', 32), 1));
         }
         usage.RecordTurn(record);
-        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2) with { IsEstimated = true, ModelId = "fallback" });
+        var exposure = new HarnessCallExposure(HarnessCallExposure.ToolsetDigest([]), [], [], null);
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2) with
+        {
+            IsEstimated = true, ModelId = "fallback", HarnessExposure = exposure
+        });
         audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
         audits.Record(Audit(snapshot.Id, new string('d', 32), new string('e', 32)));
 
@@ -82,6 +86,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.False(run.Trace.Usage[0].IsEstimated);
         Assert.True(run.Trace.Usage[1].IsEstimated);
         Assert.Equal("fallback", run.Trace.Usage[1].ModelId);
+        Assert.Equal(exposure.ToolsetSha256, run.Trace.Usage[1].HarnessExposure?.ToolsetSha256);
         Assert.Equal(InvocationId, Assert.Single(run.Trace.ToolAudits).InvocationId);
         Assert.Equal(1, run.Trace.ToolAudits[0].AuditOrdinal);
         Assert.Equal(25, run.Trace.ToolAudits[0].DurationMs);

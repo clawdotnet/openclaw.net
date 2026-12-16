@@ -57,7 +57,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             Assert.Equal(attribution.TurnId, turn.HarnessTurnId);
         });
 
-        var usage = _usage.RecentTurns(session.Id);
+        var usage = _usage.RecentHarnessTurns(session.Id);
         Assert.Equal(streaming ? 1 : 2, usage.Count);
         Assert.All(usage, entry =>
         {
@@ -178,7 +178,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         var loaded = Assert.IsType<HarnessToolEvidence>(Assert.Single(_audit.SnapshotRecent()).HarnessResult);
         Assert.Equal(HarnessCallExposure.Digest("harness-test-skill"), loaded.SkillId);
         Assert.Equal(HarnessCallExposure.Digest(Assert.Single(runtime.LoadedSkills).Instructions), loaded.SkillInstructionsSha256);
-        Assert.All(_usage.RecentTurns(session.Id), record =>
+        Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
             Assert.Equal(loaded.SkillId, Assert.Single(record.HarnessExposure!.VisibleSkillIds!)));
         Assert.DoesNotContain("Initial instructions.", call.Result);
         Assert.Equal(startingId, call.HarnessSnapshotId);
@@ -205,7 +205,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(parent.TurnId, compaction.ParentTurnId);
         Assert.Equal(compaction.TurnId, session.History[0].HarnessTurnId);
         Assert.Equal(parent.TurnId, session.History[^1].HarnessTurnId);
-        var summary = Assert.Single(_usage.RecentTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
+        var summary = Assert.Single(_usage.RecentHarnessTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
         Assert.Empty(summary.HarnessExposure!.Tools);
         Assert.Empty(summary.HarnessExposure.VisibleSkillIds!);
     }
@@ -317,7 +317,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.True(evidence.ModelTimeMs >= 0);
         Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
         Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
-        Assert.All(_usage.RecentTurns(session.Id), record =>
+        Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
         {
             var exposure = Assert.IsType<HarnessCallExposure>(record.HarnessExposure);
             var tool = Assert.Single(exposure.Tools);
@@ -416,8 +416,8 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
                 Assert.Equal("done", await runtime.RunAsync(session, "private prompt", Ct));
         }
 
-        var first = Assert.Single(_usage.RecentTurns(allowed.Id));
-        var second = Assert.Single(_usage.RecentTurns(blocked.Id));
+        var first = Assert.Single(_usage.RecentHarnessTurns(allowed.Id));
+        var second = Assert.Single(_usage.RecentHarnessTurns(blocked.Id));
         Assert.Equal(first.HarnessSnapshotId, second.HarnessSnapshotId);
         var visible = Assert.IsType<HarnessCallExposure>(first.HarnessExposure);
         var empty = Assert.IsType<HarnessCallExposure>(second.HarnessExposure);

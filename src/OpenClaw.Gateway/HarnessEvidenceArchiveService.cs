@@ -52,7 +52,7 @@ internal sealed class HarnessEvidenceArchiveService(
         bool HasRunRecord(string sessionId, string? turnId) => sessionId == session.Id && turnId is not null && ids.Contains(turnId);
         var diskUsage = await ReadAuditTailAsync("turn-token-usage.jsonl", TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord,
             item => HasRunRecord(item.SessionId, item.HarnessTurnId), ct);
-        var memoryUsage = providerUsage.RecentTurns(session.Id, limit: 256)
+        var memoryUsage = providerUsage.RecentHarnessTurns(session.Id, limit: 256)
             .Where(item => HasRunRecord(item.SessionId, item.HarnessTurnId));
         var legacyDiskTurns = diskUsage.Where(static item => item.HarnessCallOrdinal is null)
             .Select(static item => item.HarnessTurnId).ToHashSet(StringComparer.Ordinal);

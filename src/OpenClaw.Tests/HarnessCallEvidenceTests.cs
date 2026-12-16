@@ -53,18 +53,22 @@ public sealed class HarnessCallEvidenceTests
             var executor = new OpenClawToolExecutor([file], 5, false, [], [], auditLog: audit);
             var turn = new TurnContext { HarnessTurnId = "turn", HarnessEvidenceEnabled = true };
             var session = new Session { Id = "session", ChannelId = "test", SenderId = "user" };
-            async Task<string> Read(int start, int count)
+            async Task<string?> Read(int start, int count)
             {
                 var args = JsonSerializer.Serialize(new { path, start_line = start, max_lines = count });
                 var read = await executor.ExecuteAsync(file.Name, args, Guid.NewGuid().ToString("N"), session,
                     turn, false, null, Ct);
                 var entry = Assert.Single(audit.SnapshotRecent(), a => a.HarnessInvocationId == read.Invocation.HarnessInvocationId);
                 Assert.False(entry.Failed);
-                return Assert.IsType<string>(entry.HarnessResult?.DataCoverage);
+                return entry.HarnessResult?.DataCoverage;
             }
 
-            var coverage = await Task.WhenAll(Read(1, 2), Read(1, 1), Read(2, 1));
-            Assert.Equal(["complete", "partial", "partial"], coverage);
+            var coverage = await Task.WhenAll(Read(1, 2), Read(1, 1), Read(2, 1), Read(3, 1));
+            Assert.Collection(coverage,
+                value => Assert.Equal("complete", value),
+                value => Assert.Equal("partial", value),
+                value => Assert.Equal("partial", value),
+                value => Assert.Null(value));
             var missing = JsonSerializer.Serialize(new { path = Path.Join(root.FullName, "missing") });
             var result = await executor.ExecuteAsync(file.Name, missing, "missing", session, turn, false, null, Ct);
             Assert.Null(Assert.Single(audit.SnapshotRecent(), a =>

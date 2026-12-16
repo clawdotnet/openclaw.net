@@ -36,15 +36,17 @@ In the archive detail response, compare `trace.usage` entries by `harnessTurnId`
 
 Digests use lowercase SHA-256 of UTF-8 text. Schema digests use the declaration's raw JSON text, so formatting can change them. The toolset preimage starts with `openclaw-advertised-tools/v1` and a newline. Each declaration adds its four digests in the table order separated by colons, with empty slots for missing schemas and a terminating newline. All newlines are LF. More than 256 tools leaves the exposure unknown. More than 256 visible skills leaves just the skill list unknown.
 
+Compare toolset digests within the same runtime. In particular, MAF's tool adapter does not advertise return schemas that Native can include. A cross-runtime digest mismatch alone does not establish a difference in available tool names.
+
 Use `trace.toolAudits` and the invocation ID to inspect the optional `harnessResult` for a call.
 
 - A successful built-in `load_skill` records the same hashed name as `skillId` and the matched instructions digest as `skillInstructionsSha256`. This identifies the body selected at load time, including across a reload.
-- A built-in `read_file` reports `dataCoverage` as `complete` for the whole file or `partial` for a page, including a final page that skipped earlier lines.
+- A built-in `read_file` reports `dataCoverage` as `complete` for the whole file or `partial` for a page, including a final page that skipped earlier lines. A page requested past the end of a file leaves coverage unknown.
 - A built-in `web_fetch` reports `partial` for ranges or known byte or character truncation. A response exactly at the byte cap with no declared length leaves coverage unknown. Complete coverage describes the source consumed by the formatter. HTML conversion can still omit content.
 
 Treat absent fields, older records, errors, intercepted output that changed, and unsupported tools as **unknown**. The executor takes evidence only from the built-in implementations. Text that looks like a pagination hint or coverage label has no effect. Coverage alone establishes neither answer correctness nor task success. These fields do not change archive completeness, lesson approval or deployment criteria.
 
-The added fields store digests and coverage labels only. They can still identify known inputs by comparison. The existing usage and tool audit logs also carry this metadata when capture is enabled. Plan for larger audit records within the existing retention limits.
+The added fields store digests and coverage labels only. They can still identify known inputs by comparison. The existing private usage and tool audit logs also carry this metadata when capture is enabled. Ordinary provider usage, integration and tool audit responses omit the added fields. Plan for larger audit records within the existing retention limits.
 
 ## Storage
 

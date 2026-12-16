@@ -86,8 +86,9 @@ public sealed class FileReadTool : ITool
         }
 
         // Coverage describes the entire source, even when this page reached EOF.
-        observe?.Invoke(new(startLine == 1 && read == totalLines
-            ? HarnessToolEvidence.Complete : HarnessToolEvidence.Partial));
+        if (read > 0 || startLine == 1 && totalLines == 0)
+            observe?.Invoke(new(startLine == 1 && read == totalLines
+                ? HarnessToolEvidence.Complete : HarnessToolEvidence.Partial));
         return sb.ToString();
     }
 }
