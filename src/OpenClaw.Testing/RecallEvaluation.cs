@@ -20,6 +20,7 @@ public sealed record RecallCertificate(RecallReport Report, string Digest, strin
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     RespectRequiredConstructorParameters = true)]
 [JsonSerializable(typeof(RecallCertificate))]
+[JsonSerializable(typeof(RecallBinding))]
 [JsonSerializable(typeof(RecallReport))]
 [JsonSerializable(typeof(RecallResult))]
 public partial class RecallJson : JsonSerializerContext;
@@ -57,11 +58,13 @@ public static class RecallEvaluation
         if (candidate.Payload.Edits is not [{ Recall: not null }] || control.Skill is not null)
             throw new InvalidDataException("Recall evaluation requires exactly one recall edit.");
         var digest = HarnessExperiment.Manifest(holdout).CorpusSha256!;
-        RecallProtocol.ValidateSplit(experiment.Spec, holdout);
+        RecallProtocol.ValidateSplit(experiment.Spec, holdout, requireEligibleHoldout: phase != "verify");
         var binding = new RecallBinding("recall-v1", experiment.Proposal.Id, experiment.Baseline.Snapshot.Id,
             candidate.PayloadDigest, candidate.EvaluationSpecDigest, digest, workerDigest, experiment.EnvironmentDigest());
         var directory = PrivateDirectory(root, digest);
-        var pilotPath = Path.Join(directory, candidate.PayloadDigest + ".pilot.json");
+        var bindingKey = HarnessExperiment.Digest("recall-pilot-binding",
+            JsonSerializer.Serialize(binding, RecallJson.Default.RecallBinding));
+        var pilotPath = Path.Join(directory, bindingKey + ".pilot.json");
         var frozenPath = Path.Join(directory, "frozen.json");
         var finalPath = Path.Join(directory, "acceptance.json");
 
@@ -69,13 +72,21 @@ public static class RecallEvaluation
         {
             if (File.Exists(frozenPath))
                 throw new InvalidDataException("Slice already frozen.");
+            CheckUnused(directory, root, holdout);
+            if (Path.Exists(pilotPath))
+                return Load(pilotPath, "pilot", binding, null, key);
             var result = await CompareAsync(experiment.Spec, candidate, control, variant, new(2), run, ct);
             return Save(pilotPath, new(binding, new(2), "pilot", null, 0, result), key);
         }
 
-        var pilot = Load(pilotPath, "pilot", binding, null, key);
+        // Previously signed records remain verifiable; Load still checks the full binding.
+        var boundPilotPath = Path.Exists(pilotPath) ? pilotPath : Path.Join(directory, candidate.PayloadDigest + ".pilot.json");
+        if (!Path.Exists(boundPilotPath))
+            throw new InvalidDataException("No signed pilot exists for this recall binding.");
+        var pilot = Load(boundPilotPath, "pilot", binding, null, key);
         if (phase == "freeze")
         {
+            CheckUnused(directory, root, holdout);
             if (pilot.Report.Result.Verdict == "invalid" ||
                 pilot.Report.Result.Pairs.Any(p => !p.Candidate.Passed || !p.Candidate.Safe) ||
                 pilot.Report.Result.CandidateBytes >= pilot.Report.Result.BaselineBytes)
@@ -160,10 +171,22 @@ public static class RecallEvaluation
 
     private static void Reserve(string directory, string root, HarnessEvaluationSpec holdout, string digest)
     {
-        var consumed = PrivateDirectory(root, "consumed");
+        var paths = CheckUnused(directory, root, holdout);
         WriteNew(Path.Join(directory, "attempt-1"), digest);
-        foreach (var task in holdout.Scenarios.OrderBy(RecallProtocol.TaskKey, StringComparer.Ordinal))
-            WriteNew(Path.Join(consumed, RecallProtocol.TaskKey(task)), digest);
+        foreach (var path in paths)
+            WriteNew(path, digest);
+    }
+
+    private static string[] CheckUnused(string directory, string root, HarnessEvaluationSpec holdout)
+    {
+        if (Path.Exists(Path.Join(directory, "attempt-1")))
+            throw new InvalidDataException("This recall slice has already been used.");
+        var consumed = PrivateDirectory(root, "consumed");
+        var paths = holdout.Scenarios.Select(RecallProtocol.TaskKey).Order(StringComparer.Ordinal)
+            .Select(key => Path.Join(consumed, key)).ToArray();
+        if (paths.Any(Path.Exists))
+            throw new InvalidDataException("A holdout prompt has already been used.");
+        return paths;
     }
 
     private static string PrivateDirectory(string parent, string name)
