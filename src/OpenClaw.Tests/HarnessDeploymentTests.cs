@@ -181,6 +181,41 @@ public sealed class HarnessDeploymentTests : IDisposable
         Assert.Equal("approved", cancelled.Status);
     }
 
+    [Theory]
+    [InlineData("spec")]
+    [InlineData("base64")]
+    [InlineData("key")]
+    public async Task ActivateAsync_WhenStagedBindingIsInvalid_ShouldKeepOriginalAndAllowCancellation(string change)
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        switch (change)
+        {
+            case "spec": _config.Learning.HarnessCandidateEvaluation = null; break;
+            case "base64": _config.Learning.HarnessEvaluatorPublicKey = "not base64"; break;
+            case "key": _config.Learning.HarnessEvaluatorPublicKey = Convert.ToBase64String([1, 2, 3]); break;
+        }
+        var restarted = Start();
+        await Deployment.ActivateAsync(restarted, Ct);
+        Assert.Empty(restarted.LoadedSkills);
+        Assert.Equal("restart_required", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+        var cancelled = await Deployment.ChangeAsync(id, null, true, restarted, "operator", Ct);
+        Assert.Equal("rolled_back", cancelled.HarnessApplication!.State);
+    }
+
+    [Fact]
+    public void LoadAll_WhenManagedRootContainsParentSegment_ShouldUseCanonicalLocation()
+    {
+        var actual = Directory.CreateDirectory(Path.Join(_root, "managed", "concise")).FullName;
+        File.WriteAllText(Path.Join(actual, "SKILL.md"), Markdown);
+        _config.Skills.Load.ManagedRoot = Path.Join(_root, "subdirectory", "..", "managed");
+
+        var loaded = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        Assert.Equal(actual, loaded.Location);
+    }
+
     [Fact]
     public async Task ActivateAsync_WhenReloadFails_ShouldRemainStagedAndAllowCancellation()
     {

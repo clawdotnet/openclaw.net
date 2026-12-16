@@ -161,10 +161,7 @@ public static class SkillLoader
                 }
             }
 
-            if (!Path.IsPathRooted(normalized))
-                normalized = Path.GetFullPath(normalized);
-
-            return normalized;
+            return Path.GetFullPath(normalized);
         }
         catch (Exception ex) when (IsPathException(ex))
         {

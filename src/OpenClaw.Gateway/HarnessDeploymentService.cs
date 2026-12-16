@@ -45,9 +45,9 @@ internal sealed class HarnessDeploymentService(
                     throw new HarnessDeploymentConflictException("A different deployment decision already exists.");
                 if (rollback && current.Application.State is Applied or Staged)
                 {
-                    var edit = BoundEdit(proposal, current.Application.Approval);
                     if (current.Application.State == Applied)
                     {
+                        var edit = BoundEdit(proposal, current.Application.Approval);
                         CheckActivated(edit, current, runtime);
                         if (await ReadSourceAsync(edit, ct) != current.Before)
                             throw new HarnessDeploymentConflictException("The underlying artifact changed. Resolve the conflict before rollback.");
@@ -105,9 +105,33 @@ internal sealed class HarnessDeploymentService(
         if (!Enabled)
             throw new HarnessDeploymentConflictException("Roll back the staged or active deployment before disabling harness application.");
 
-        var proposal = await ApprovedAsync(version.ProposalId, ct);
         var receipt = version.Application;
-        var edit = BoundEdit(proposal, receipt.Approval);
+        LearningProposal? proposal = null;
+        HarnessCandidateEdit edit;
+        try
+        {
+            proposal = await ApprovedAsync(version.ProposalId, ct);
+            edit = BoundEdit(proposal, receipt.Approval);
+            if (receipt.State != Reverting)
+            {
+                if (receipt.State is not (Staged or Applied))
+                    throw new HarnessDeploymentConflictException("Invalid deployment state.");
+                if (receipt.State == Staged)
+                    CheckReviewAge(proposal);
+                await CheckDecisionAsync(proposal.Id, receipt.ApplyLedgerId, receipt.Approval, false, ct);
+                await VerifyAsync(proposal, receipt.Approval, runtime, ct);
+                await CheckSourceAsync(edit, version, ct);
+            }
+        }
+        catch (HarnessDeploymentConflictException ex) when (receipt.State == Staged)
+        {
+            // No mutation has started. Keep the original runtime available for cancellation.
+            logger?.LogWarning("Harness application blocked for {ProposalId}: {Reason}", version.ProposalId, ex.Message);
+            if (proposal is not null)
+                await learning.SaveApplicationAsync(proposal, receipt, ct);
+            return;
+        }
+
         if (receipt.State == Reverting)
         {
             await CheckSourceAsync(edit, version, ct);
@@ -117,23 +141,6 @@ internal sealed class HarnessDeploymentService(
         }
         else
         {
-            if (receipt.State is not (Staged or Applied))
-                throw new HarnessDeploymentConflictException("Invalid deployment state.");
-            try
-            {
-                if (receipt.State == Staged)
-                    CheckReviewAge(proposal);
-                await CheckDecisionAsync(proposal.Id, receipt.ApplyLedgerId, receipt.Approval, false, ct);
-                await VerifyAsync(proposal, receipt.Approval, runtime, ct);
-                await CheckSourceAsync(edit, version, ct);
-            }
-            catch (HarnessDeploymentConflictException ex) when (receipt.State == Staged)
-            {
-                // No mutation has started. Keep the original runtime available for cancellation.
-                logger?.LogWarning("Harness application blocked for {ProposalId}: {Reason}", proposal.Id, ex.Message);
-                await learning.SaveApplicationAsync(proposal, receipt, ct);
-                return;
-            }
             Install(edit);
             await runtime.ReloadSkillsAsync(ct);
             CheckActivated(edit, version, runtime);
@@ -192,10 +199,17 @@ internal sealed class HarnessDeploymentService(
             throw new HarnessDeploymentConflictException("Candidate, evaluator or active base cannot be verified.");
 
         using var key = ECDsa.Create();
-        var bytes = Convert.FromBase64String(config.Learning.HarnessEvaluatorPublicKey);
-        key.ImportSubjectPublicKeyInfo(bytes, out var read);
-        if (read != bytes.Length || key.KeySize != 256)
+        try
+        {
+            var bytes = Convert.FromBase64String(config.Learning.HarnessEvaluatorPublicKey);
+            key.ImportSubjectPublicKeyInfo(bytes, out var read);
+            if (read != bytes.Length || key.KeySize != 256)
+                throw new HarnessDeploymentConflictException("Invalid evaluator key.");
+        }
+        catch (Exception ex) when (ex is FormatException or CryptographicException)
+        {
             throw new HarnessDeploymentConflictException("Invalid evaluator key.");
+        }
 
         if (candidate.Payload.Edits is [{ Recall: not null }])
         {
