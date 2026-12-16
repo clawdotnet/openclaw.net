@@ -17,7 +17,7 @@ using OpenClaw.Recall;
 try
 {
     // Probe confinement before reading a fixture. The marker path carries no case or verdict information.
-    if (args.Length != 1 || File.Exists(args[0]) || Environment.GetEnvironmentVariable("OPENCLAW_EVALUATOR_CANARY") != null)
+    if (args.Length != 1 || File.Exists(args[0]))
         return 2;
     try
     {

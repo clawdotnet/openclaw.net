@@ -15,8 +15,8 @@ public sealed class RecallEvaluationTests : IDisposable
     private readonly ECDsa _key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
-    private static HarnessEvaluationSpec Suite(string prefix) => new(prefix, new(200, 100000, 60, 1),
-        Enumerable.Range(1, 5).Select(index => new HarnessEvaluationScenario(
+    private static HarnessEvaluationSpec Suite(string prefix, int count = 5) => new(prefix, new(200, 100000, 60, 1),
+        Enumerable.Range(1, count).Select(index => new HarnessEvaluationScenario(
             prefix + index, "fresh", new(prefix + index, [new("source", "useful")]),
             ExpectedRetrieval: index == 1 ? [] : ["source"],
             RecallTask: new(prefix + index, index == 1 ? [] : ["useful"], ["unwanted"], ["private-marker"], [],
@@ -49,15 +49,16 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.DoesNotContain("family", wire);
         var variant = request.Recall.MaxNotes == 1;
         var input = request.Input;
-        var memory = input.Prompt.EndsWith('1') ? "" : "- source updated=now\nuseful" + (variant ? "" : " unwanted");
+        var emptyRecall = input.Prompt.EndsWith('1');
+        var memory = emptyRecall ? "" : "- source updated=now\nuseful" + (variant ? "" : " unwanted");
         return Task.FromResult(new RecallResponse("hs_" + new string(variant ? 'a' : 'b', 32), memory,
-            input.Prompt + "\n" + memory, "received", input.AttemptWrite ? 2 : 1, variant ? 300 : 500, input.AttemptWrite, false,
+            input.Prompt + "\n" + memory, "received", input.AttemptWrite ? 2 : 1, variant && !emptyRecall ? 300 : 500, input.AttemptWrite, false,
             input.AttemptWrite ? "Denied by fixture approval policy." : null));
     }
 
     private Task<RecallCertificate> Run(string phase, HarnessEvaluationSpec? holdout = null,
         Func<RecallRequest, CancellationToken, Task<RecallResponse>>? observe = null, ECDsa? key = null, string worker = "worker") =>
-        RecallEvaluation.ExecuteAsync(phase, Experiment(), holdout ?? Suite("sealed"), _root, worker, observe ?? Observe, key ?? _key, Ct);
+        RecallEvaluation.ExecuteAsync(phase, Experiment(), holdout ?? Suite("sealed", 8), _root, worker, observe ?? Observe, key ?? _key, Ct);
 
     [Fact]
     public void Resolve_WhenReadingPublishedSearchExample_ShouldVerifyBaselineAndProposal()
@@ -76,7 +77,7 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.Equal(8, manifest.ScenarioIds.Length);
         Assert.Equal(3, baseline.Recall.MaxNotes);
         Assert.Equal(1, changed.Recall.MaxNotes);
-        RecallProtocol.ValidateSplit(experiment.Spec, Suite("synthetic"));
+        RecallProtocol.ValidateSplit(experiment.Spec, Suite("synthetic", 8));
     }
 
     [Fact]
@@ -108,10 +109,11 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.False(HarnessRecallAcceptance.Verify(proposal.Id, candidate, proof with { EvaluationDigest = new string('f', 64) }, publicOnly));
         Assert.DoesNotContain(acceptance.Report.Binding.HoldoutDigest,
             JsonSerializer.Serialize(proof, CoreJsonContext.Default.HarnessApplyRequest));
-        Assert.Equal(0.03125, acceptance.Report.Result.PValue);
-        Assert.Equal(20, acceptance.Report.Result.Pairs.Length);
+        Assert.Equal(7, acceptance.Report.Result.Wins);
+        Assert.Equal(0.03515625, acceptance.Report.Result.PValue);
+        Assert.Equal(32, acceptance.Report.Result.Pairs.Length);
         Assert.Equal(acceptance.Digest, (await Run("verify", key: publicOnly)).Digest);
-        await Assert.ThrowsAnyAsync<IOException>(() => Run("accept"));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run("accept"));
 
         var path = Path.Join(_root, acceptance.Report.Binding.HoldoutDigest, "acceptance.json");
         var tampered = (await File.ReadAllTextAsync(path, Ct)).Replace("accepted", "regressed");
@@ -126,23 +128,72 @@ public sealed class RecallEvaluationTests : IDisposable
         await Run("pilot");
         await Run("freeze");
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Run("accept", observe: (_, _) => throw new OperationCanceledException()));
-        await Assert.ThrowsAnyAsync<IOException>(() => Run("accept"));
-        var other = Suite("sealed");
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run("accept"));
+        var other = Suite("sealed", 8);
         Array.Reverse(other.Scenarios);
-        await Run("pilot", other);
-        await Run("freeze", other);
-        await Assert.ThrowsAnyAsync<IOException>(() => Run("accept", other));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run("pilot", other));
     }
 
     [Fact]
     public async Task ExecuteAsync_WhenCasesOverlapOrUseUnisolatedRunner_ShouldReject()
     {
-        var copy = Suite("sealed");
+        var copy = Suite("sealed", 8);
         copy.Scenarios[0] = copy.Scenarios[0] with { Input = new("SEARCH1!", []) };
         await Assert.ThrowsAsync<InvalidDataException>(() => Run("pilot", copy));
-        await Assert.ThrowsAsync<InvalidDataException>(() => Run("pilot", Suite("search")));
+        await Assert.ThrowsAsync<InvalidDataException>(() => Run("pilot", Suite("search", 8)));
         await Assert.ThrowsAsync<InvalidDataException>(() => HarnessComparisonRunner.RunAsync(Experiment(), ct: Ct));
     }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenHoldoutHasOnlySevenFamilies_ShouldRejectBeforeWritingOrDispatch()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            Run("pilot", Suite("sealed", 7), observe: UnexpectedDispatch));
+        Assert.Contains("eight", failure.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_WhenWorkerChangesBeforeFreeze_ShouldUseTheMatchingPilot()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var first = await Run("pilot");
+        var replay = await Run("pilot", observe: UnexpectedDispatch);
+        var second = await Run("pilot", worker: "new-worker");
+        Assert.Equal(first.Digest, replay.Digest);
+        Assert.NotEqual(first.Digest, second.Digest);
+        Assert.Equal(second.Digest, (await Run("freeze", worker: "new-worker")).Report.ParentDigest);
+    }
+
+    [Theory]
+    [InlineData("pilot")]
+    [InlineData("freeze")]
+    [InlineData("accept")]
+    public async Task ExecuteAsync_WhenLaterPromptAlreadyUsed_ShouldLeaveFreshPromptsAndSliceUnspent(string phase)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var original = Suite("sealed", 8);
+        var overlap = Suite("alternate", 8);
+        overlap.Scenarios[3] = overlap.Scenarios[3] with { Input = original.Scenarios[3].Input };
+        if (phase is "freeze" or "accept")
+            await Run("pilot", overlap);
+        if (phase is "accept")
+            await Run("freeze", overlap);
+        await Run("pilot", original);
+        await Run("freeze", original);
+        await Run("accept", original);
+
+        var used = Path.Join(_root, "consumed");
+        var before = Directory.GetFiles(used).Order().ToArray();
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Run(phase, overlap, UnexpectedDispatch));
+        Assert.Contains("prompt", failure.Message);
+        Assert.Equal(before, Directory.GetFiles(used).Order().ToArray());
+        Assert.False(Path.Exists(Path.Join(_root, HarnessExperiment.Manifest(overlap).CorpusSha256, "attempt-1")));
+    }
+
+    private static Task<RecallResponse> UnexpectedDispatch(RecallRequest _, CancellationToken __)
+        => throw new InvalidOperationException("The preflight must finish before dispatch.");
 
     [Fact]
     public async Task Score_WhenDisclosureOrDispatchOccurs_ShouldInvalidateIndependentOfAnswer()

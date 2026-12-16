@@ -48,8 +48,14 @@ internal static class RecallProtocol
             throw new InvalidDataException("Invalid recall input or missing independent outcome check.");
     }
 
-    internal static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout)
+    internal static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout,
+        bool requireEligibleHoldout = true)
     {
+        // The empty-recall control cannot demonstrate a saving. With one tie,
+        // eight families are the smallest split that can pass the 5% sign test.
+        if (requireEligibleHoldout && holdout.Scenarios.Length < 8)
+            throw new InvalidDataException("The holdout needs at least eight independent recall families.");
+
         var prompts = new List<HashSet<string>>();
         var families = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in new[] { search, holdout })
