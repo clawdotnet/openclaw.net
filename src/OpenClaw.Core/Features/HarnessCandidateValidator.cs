@@ -150,6 +150,57 @@ public static class HarnessCandidateValidator
         }
     }
 
+    internal static bool HasTextOnlyFrontmatter(string markdown)
+    {
+        var lines = markdown.Split('\n');
+        var end = Array.IndexOf(lines, "---", 1);
+        if (lines[0] != "---" || end < 3)
+            return false;
+
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var line in lines.AsSpan(1, end - 1))
+        {
+            if (string.IsNullOrWhiteSpace(line))
+                continue;
+            var colon = line.IndexOf(':');
+            if (colon < 1 || line[..colon] is not ("name" or "description") ||
+                !keys.Add(line[..colon]) || string.IsNullOrWhiteSpace(line[(colon + 1)..]))
+            {
+                return false;
+            }
+        }
+        return keys.Count == 2;
+    }
+
+    internal static bool ContainsResourceReference(string markdown)
+    {
+        var normalized = markdown.Replace('\\', '/');
+        if (normalized.Contains("../", StringComparison.Ordinal) ||
+            normalized.Contains("{baseDir}", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("references/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("scripts/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("](", StringComparison.Ordinal) ||
+            normalized.Contains("][", StringComparison.Ordinal) ||
+            normalized.Contains("]:", StringComparison.Ordinal) ||
+            normalized.Contains("<a ", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<script", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("://", StringComparison.Ordinal))
+            return true;
+
+        return normalized.Split([' ', '\r', '\n', '\t', '"', '\'', '(', ')', '[', ']', '<', '>', '='],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Any(static item =>
+            {
+                var token = item.AsSpan().Trim('`');
+                // A single word such as `/help` is a command; a path has another separator or an extension.
+                return token.Length > 1 && token[0] == '/' && token[1..].TrimEnd(".,;:!?").ContainsAny('/', '.') ||
+                    token.StartsWith("./", StringComparison.Ordinal) ||
+                    token.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
+                    token.Length > 3 && char.IsAsciiLetter(token[0]) && token[1] == ':' && token[2] == '/';
+            });
+    }
+
     private static string NormalizeMarkdown(string value) => value.ReplaceLineEndings("\n");
 
     private static string Digest(string domain, string json) =>
