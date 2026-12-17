@@ -69,23 +69,7 @@ public static class SkillLoader
                 ScanDirectory(managedDir, SkillSource.Managed, allSkills, logger, scanSubdirectories);
         }
 
-        // 4. Plugin-packaged skills
-        if (pluginSkillDirs is not null)
-        {
-            foreach (var pluginDir in pluginSkillDirs)
-            {
-                if (Directory.Exists(pluginDir))
-                    ScanDirectory(pluginDir, SkillSource.Plugin, allSkills, logger, scanSubdirectories);
-            }
-        }
-
-        // 5. Workspace skills (highest precedence)
-        if (config.Load.IncludeWorkspace && !string.IsNullOrWhiteSpace(workspacePath))
-        {
-            var wsSkillsDir = Path.Combine(workspacePath, "skills");
-            if (Directory.Exists(wsSkillsDir))
-                ScanDirectory(wsSkillsDir, SkillSource.Workspace, allSkills, logger, scanSubdirectories);
-        }
+        ScanHigherPrecedenceSources(config, workspacePath, pluginSkillDirs, allSkills, logger);
 
         // Filter by config and requirements
         var eligible = new List<SkillDefinition>();
@@ -114,6 +98,35 @@ public static class SkillLoader
             eligible.Count, allSkills.Count);
 
         return eligible;
+    }
+
+    /// <summary>Checks source precedence before eligibility filtering, just as <see cref="LoadAll"/> does.</summary>
+    public static bool HasHigherPrecedenceSkill(string name, SkillsConfig config, string? workspacePath,
+        IReadOnlyList<string>? pluginSkillDirs, ILogger logger)
+    {
+        var discovered = new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase);
+        ScanHigherPrecedenceSources(config, workspacePath, pluginSkillDirs, discovered, logger);
+        return discovered.ContainsKey(name);
+    }
+
+    private static void ScanHigherPrecedenceSources(SkillsConfig config, string? workspacePath,
+        IReadOnlyList<string>? pluginSkillDirs, Dictionary<string, SkillDefinition> skills, ILogger logger)
+    {
+        if (pluginSkillDirs is not null)
+        {
+            foreach (var pluginDir in pluginSkillDirs)
+            {
+                if (Directory.Exists(pluginDir))
+                    ScanDirectory(pluginDir, SkillSource.Plugin, skills, logger, config.Load.ScanSubdirectories);
+            }
+        }
+
+        if (config.Load.IncludeWorkspace && !string.IsNullOrWhiteSpace(workspacePath))
+        {
+            var workspaceSkills = Path.Join(workspacePath, "skills");
+            if (Directory.Exists(workspaceSkills))
+                ScanDirectory(workspaceSkills, SkillSource.Workspace, skills, logger, config.Load.ScanSubdirectories);
+        }
     }
 
     internal static string? ResolveManagedRoot(SkillLoadConfig config, ILogger logger)
