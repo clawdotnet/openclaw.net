@@ -56,6 +56,25 @@ public sealed class ContractGovernanceTests
     // === Pre-flight Validation ===
 
     [Fact]
+    public async Task RecordTurnUsage_WhenCallsOverlap_ShouldAccumulateEveryCost()
+    {
+        var service = CreateService(CreateStartup(tokenCostRates: new() { ["test:model"] = 1m }));
+        var session = new Session
+        {
+            Id = "session", ChannelId = "test", SenderId = "user",
+            ContractPolicy = new ContractPolicy { Id = "contract" }
+        };
+
+        await Parallel.ForAsync(0, 4096, TestContext.Current.CancellationToken, (_, _) =>
+        {
+            service.RecordTurnUsage(session, "test", "model", 1000, 0);
+            return ValueTask.CompletedTask;
+        });
+
+        Assert.Equal(4096m, session.ContractAccumulatedCostUsd);
+    }
+
+    [Fact]
     public void ValidatePreFlight_AllToolsRegistered_ReturnsValid()
     {
         var service = CreateService();
