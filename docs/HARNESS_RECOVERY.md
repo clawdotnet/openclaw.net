@@ -45,6 +45,8 @@ openclaw harness compare --mode live --spec search.json --baseline baseline.json
 
 Inspect both outcomes, read counts, lesson use, tokens, latency and cost. The predicted failure must become a success after an actual failed read. The candidate must load the lesson before receiving the answer. A wrong resource, batched speculative retries, repeated skill loading or a guessed answer cannot establish recovery. A search pass alone cannot authorize deployment.
 
+Before the holdout, optionally [check ordinary task retention](HARNESS_RETENTION.md) with the same proposal and a separate budget. The diagnostic has no deployment authority.
+
 ## Run one private holdout
 
 Before opening the holdout, choose one signed search report. Put a separate spec at `~/.openclaw-evaluator/recovery-v1/evaluator.json` with owner-only access. Use the same model settings, independent task families, distinct prompts and fresh synthetic data. The holdout has its own budget and adds a third arm with the same catalog name and description as the candidate and neutral instructions. This tests whether simply advertising the skill explains the gain. Each phase divides request and token limits evenly across its arms, rotates which arm runs first and uses one wall-clock deadline. The evaluator refuses a holdout budget that cannot cover a direct success in every arm: four requests for each trigger case, three for `partial` and two for other controls, times three arms. An arm may use up to ten requests on one case, so 30 requests per case covers the worst case. Reserve enough tokens for request framing and maximum output on every call. Costs are computed from provider usage and declared rates.
