@@ -8,14 +8,18 @@ using OpenClaw.Core.Models;
 namespace OpenClaw.Core.Observability;
 
 /// <summary>
-/// Thread-safe, append-only JSON-lines writer for per-turn token usage.
+/// Thread-safe, append-only JSON-lines writer for per-turn token usage. Advertised tool lists go to a separate file,
+/// once per distinct list and process, so that usage records stay small.
 /// </summary>
 public sealed class TurnTokenUsageAuditLog : ITurnTokenUsageObserver, IDisposable
 {
+    internal const string ToolsetFileName = "harness-toolsets.jsonl";
     private const int DefaultAuditQueueCapacity = 4096;
+    private const int MaxKnownToolsets = 1024;
+    private readonly ConcurrentDictionary<string, bool> _knownToolsets = new(StringComparer.Ordinal);
     private readonly string? _filePath;
     private readonly ILogger<TurnTokenUsageAuditLog>? _logger;
-    private readonly BlockingCollection<string>? _lineQueue;
+    private readonly BlockingCollection<(string Line, string? Toolset)>? _lineQueue;
     private readonly Task? _writerTask;
     private int _disposed;
 
@@ -36,8 +40,8 @@ public sealed class TurnTokenUsageAuditLog : ITurnTokenUsageObserver, IDisposabl
                 Directory.CreateDirectory(directory);
             _filePath = fullPath;
 
-            _lineQueue = new BlockingCollection<string>(
-                new ConcurrentQueue<string>(),
+            _lineQueue = new BlockingCollection<(string, string?)>(
+                new ConcurrentQueue<(string, string?)>(),
                 Math.Max(1, auditQueueCapacity));
             _writerTask = Task.Factory.StartNew(
                 () => WriteLoop(fullPath, _lineQueue),
@@ -64,9 +68,21 @@ public sealed class TurnTokenUsageAuditLog : ITurnTokenUsageObserver, IDisposabl
 
         try
         {
+            if (record.HarnessExposure is { Tools: { } tools } exposure)
+            {
+                if (_knownToolsets.Count >= MaxKnownToolsets)
+                    _knownToolsets.Clear();
+                if (_knownToolsets.TryAdd(exposure.ToolsetSha256, true))
+                {
+                    lineQueue.Add((JsonSerializer.Serialize(new HarnessToolset(exposure.ToolsetSha256, tools),
+                        TurnTokenUsageJsonContext.Default.HarnessToolset), exposure.ToolsetSha256));
+                }
+                record = record with { HarnessExposure = exposure with { Tools = null } };
+            }
+
             var json = JsonSerializer.Serialize(record, TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord);
-            if (!lineQueue.TryAdd(json))
-                lineQueue.Add(json);
+            if (!lineQueue.TryAdd((json, null)))
+                lineQueue.Add((json, null));
         }
         catch (Exception ex)
         {
@@ -97,7 +113,7 @@ public sealed class TurnTokenUsageAuditLog : ITurnTokenUsageObserver, IDisposabl
         }
     }
 
-    private void WriteLoop(string filePath, BlockingCollection<string> queue)
+    private void WriteLoop(string filePath, BlockingCollection<(string Line, string? Toolset)> queue)
     {
         using var stream = new FileStream(
             filePath,
@@ -107,15 +123,22 @@ public sealed class TurnTokenUsageAuditLog : ITurnTokenUsageObserver, IDisposabl
             bufferSize: 4096,
             FileOptions.None);
         using var writer = new StreamWriter(stream);
+        var toolsetPath = Path.Join(Path.GetDirectoryName(filePath), ToolsetFileName);
 
-        foreach (var line in queue.GetConsumingEnumerable())
+        foreach (var (line, toolset) in queue.GetConsumingEnumerable())
         {
             try
             {
-                writer.WriteLine(line);
+                if (toolset is null)
+                    writer.WriteLine(line);
+                else
+                    File.AppendAllText(toolsetPath, line + "\n");
             }
             catch (Exception ex)
             {
+                // Write the list again the next time it is used.
+                if (toolset is not null)
+                    _knownToolsets.TryRemove(toolset, out _);
                 _logger?.LogWarning(ex, "Failed to append turn token usage entry to {Path}", filePath);
             }
         }
@@ -158,4 +181,5 @@ public sealed class CompositeTurnTokenUsageObserver : ITurnTokenUsageObserver
 }
 
 [JsonSerializable(typeof(TurnTokenUsageRecord))]
+[JsonSerializable(typeof(HarnessToolset))]
 internal sealed partial class TurnTokenUsageJsonContext : JsonSerializerContext;

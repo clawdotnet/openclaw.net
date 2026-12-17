@@ -176,10 +176,11 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             Assert.Equal(attribution.TurnId, turn.HarnessTurnId);
         });
 
-        var usage = _usage.RecentTurns(session.Id);
+        var usage = _usage.RecentHarnessTurns(session.Id);
         Assert.Equal(streaming ? 1 : 2, usage.Count);
         Assert.All(usage, entry =>
         {
+            Assert.Null(entry.HarnessExposure);
             Assert.Equal(snapshot.Id, entry.HarnessSnapshotId);
             Assert.Equal(attribution.TurnId, entry.HarnessTurnId);
         });
@@ -278,7 +279,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         };
         IAgentRuntime? runtime = null;
         var loader = new LoadSkillTool(() => runtime!.LoadedSkills);
-        runtime = CreateRuntime(services, provider, maf, enabled: true, skillWorkspace: _storage, tools: [loader]);
+        runtime = CreateRuntime(services, provider, maf, enabled: true, skillWorkspace: _storage, tools: [loader], evidence: true);
         var startingId = runtime.CurrentHarnessSnapshotId;
         provider.OnCall = async (iteration, _) =>
         {
@@ -293,6 +294,11 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
 
         var call = Assert.Single(session.History.SelectMany(turn => turn.ToolCalls ?? []));
         Assert.Contains("Updated instructions.", call.Result);
+        var loaded = Assert.IsType<HarnessToolEvidence>(Assert.Single(_audit.SnapshotRecent()).HarnessResult);
+        Assert.Equal(HarnessCallExposure.Digest("harness-test-skill"), loaded.SkillId);
+        Assert.Equal(HarnessCallExposure.Digest(Assert.Single(runtime.LoadedSkills).Instructions), loaded.SkillInstructionsSha256);
+        Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
+            Assert.Equal(loaded.SkillId, Assert.Single(record.HarnessExposure!.VisibleSkillIds!)));
         Assert.DoesNotContain("Initial instructions.", call.Result);
         Assert.Equal(startingId, call.HarnessSnapshotId);
         Assert.NotEqual(startingId, runtime.CurrentHarnessSnapshotId);
@@ -305,7 +311,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     public async Task Run_WhenHistoryCompacts_ShouldAttributeUsageToAChildTurn(bool maf)
     {
         using var services = new ServiceCollection().BuildServiceProvider();
-        var runtime = CreateRuntime(services, new Provider(), maf, enabled: true, compact: true);
+        var runtime = CreateRuntime(services, new Provider(), maf, enabled: true, compact: true, evidence: true);
         var session = NewSession();
         for (var i = 0; i < 6; i++)
             session.History.Add(new ChatTurn { Role = i % 2 == 0 ? "user" : "assistant", Content = "earlier exchange" });
@@ -318,7 +324,9 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(parent.TurnId, compaction.ParentTurnId);
         Assert.Equal(compaction.TurnId, session.History[0].HarnessTurnId);
         Assert.Equal(parent.TurnId, session.History[^1].HarnessTurnId);
-        Assert.Contains(_usage.RecentTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
+        var summary = Assert.Single(_usage.RecentHarnessTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
+        Assert.Empty(summary.HarnessExposure!.Tools!);
+        Assert.Empty(summary.HarnessExposure.VisibleSkillIds!);
     }
 
     [Theory]
@@ -428,6 +436,15 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.True(evidence.ModelTimeMs >= 0);
         Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
         Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
+        Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
+        {
+            var exposure = Assert.IsType<HarnessCallExposure>(record.HarnessExposure);
+            var tool = Assert.Single(exposure.Tools!);
+            Assert.Equal(HarnessCallExposure.Digest("identity_lookup"), tool.NameSha256);
+            Assert.Equal(HarnessCallExposure.Digest("initial declaration"), tool.DescriptionSha256);
+            Assert.Equal(HarnessCallExposure.Digest(new TestTool("initial").ParameterSchema), tool.ParametersSha256);
+            Assert.Equal(HarnessCallExposure.Digest("reported-model"), exposure.ReportedModelSha256);
+        });
     }
 
     [Theory]
@@ -510,6 +527,54 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Empty(runtime.LoadedSkills);
         Assert.NotEqual(before, turn.HarnessSnapshotId);
         Assert.Equal(runtime.CurrentHarnessSnapshotId, turn.HarnessSnapshotId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Run_WhenToolVisibilityDiffers_ShouldKeepDefinitionAndCaptureActualExposure(bool maf, bool streaming)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var skill = new SkillDefinition
+        {
+            Name = "private-skill", Description = "Sensitive metadata", Location = "/private/skill",
+            Instructions = "Private instructions"
+        };
+        var hidden = new SkillDefinition
+        {
+            Name = "hidden", Description = "Hidden metadata", Location = "/private/hidden",
+            Instructions = "Hidden instructions", DisableModelInvocation = true
+        };
+        var runtime = CreateRuntime(services, new Provider(), maf, enabled: true, observeUsage: true,
+            initialSkills: [skill, hidden], evidence: true);
+        var allowed = NewSession();
+        var blocked = new Session { Id = "blocked", ChannelId = "test", SenderId = "test", RouteToolsDisabled = true };
+        foreach (var session in new[] { allowed, blocked })
+        {
+            if (streaming)
+            {
+                await foreach (var _ in runtime.RunStreamingAsync(session, "private prompt", Ct)) { }
+            }
+            else
+                Assert.Equal("done", await runtime.RunAsync(session, "private prompt", Ct));
+        }
+
+        var first = Assert.Single(_usage.RecentHarnessTurns(allowed.Id));
+        var second = Assert.Single(_usage.RecentHarnessTurns(blocked.Id));
+        Assert.Equal(first.HarnessSnapshotId, second.HarnessSnapshotId);
+        var visible = Assert.IsType<HarnessCallExposure>(first.HarnessExposure);
+        var empty = Assert.IsType<HarnessCallExposure>(second.HarnessExposure);
+        Assert.Single(visible.Tools!);
+        Assert.Empty(empty.Tools!);
+        Assert.NotEqual(visible.ToolsetSha256, empty.ToolsetSha256);
+        Assert.Equal(HarnessCallExposure.Digest(skill.Name), Assert.Single(visible.VisibleSkillIds!));
+        Assert.Equal(HarnessCallExposure.Digest(streaming ? "stream-model" : "reported-model"), visible.ReportedModelSha256);
+        var json = JsonSerializer.Serialize(first, TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord);
+        Assert.DoesNotContain("private", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("initial declaration", json);
+        Assert.DoesNotContain("identity_lookup", json);
     }
 
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
@@ -620,7 +685,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             {
                 ProviderId = "offline",
                 ModelId = "identity-test",
-                Response = new ChatResponse(message) { Usage = new UsageDetails { InputTokenCount = 4, OutputTokenCount = 2 } }
+                Response = new ChatResponse(message) { ModelId = "reported-model", Usage = new UsageDetails { InputTokenCount = 4, OutputTokenCount = 2 } }
             };
         }
 
@@ -632,7 +697,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         {
             await Task.Yield();
             ct.ThrowIfCancellationRequested();
-            yield return new ChatResponseUpdate(ChatRole.Assistant, "done");
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "done") { ModelId = "stream-model" };
             yield return new ChatResponseUpdate { Contents = [new UsageContent(new UsageDetails { InputTokenCount = 4, OutputTokenCount = 2 })] };
         }
     }

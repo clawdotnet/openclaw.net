@@ -657,6 +657,7 @@ public sealed class OpenClawToolExecutor
         var toolTimedOut = false;
         var afterHookCtx = hookCtx;
         var dispatchStarted = false;
+        HarnessToolEvidence? evidence = null;
         using var readReport = turnCtx.HarnessTurnId is not null &&
             tool is FileReadTool or WebFetchTool or WebSearchTool or LoadSkillTool ? ToolReadReport.Begin() : null;
         try
@@ -705,7 +706,12 @@ public sealed class OpenClawToolExecutor
                 }
             }
             else
-                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct, callerCredentialContext, () => dispatchStarted = true);
+            {
+                Action<HarnessToolEvidence>? observe = turnCtx.HarnessEvidenceEnabled && tool is FileReadTool or WebFetchTool or LoadSkillTool
+                    ? value => evidence = value : null;
+                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct,
+                    callerCredentialContext, () => dispatchStarted = true, observe);
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -767,6 +773,7 @@ public sealed class OpenClawToolExecutor
             _logger?.LogWarning(ex, "[{CorrelationId}] Tool {Tool} failed", turnCtx.CorrelationId, tool.Name);
         }
         sw.Stop();
+        var originalResult = evidence is null ? null : result;
         result = _redaction.Redact(result);
         failureMessage = failureMessage is null ? null : _redaction.Redact(failureMessage);
         nextStep = nextStep is null ? null : _redaction.Redact(nextStep);
@@ -846,6 +853,7 @@ public sealed class OpenClawToolExecutor
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
             HarnessAuditOrdinal = auditOrdinal,
+            HarnessResult = !toolFailed && originalResult == result ? evidence : null,
             ReportedOutcome = toolFailed ? null : readReport?.Outcome,
             DurationMs = sw.Elapsed.TotalMilliseconds,
             Failed = toolFailed,
@@ -1210,12 +1218,13 @@ public sealed class OpenClawToolExecutor
         TurnContext turnCtx,
         CancellationToken ct,
         McpCallerCredentialContext? callerCredentialContext,
-        Action dispatchStarting)
+        Action dispatchStarting,
+        Action<HarnessToolEvidence>? observe)
     {
         Task<string> DispatchLocalAsync()
         {
             dispatchStarting();
-            return ExecuteToolWithTimeoutAsync(tool, argsJson, session, turnCtx, ct, callerCredentialContext);
+            return ExecuteToolWithTimeoutAsync(tool, argsJson, session, turnCtx, ct, callerCredentialContext, observe);
         }
         if (!_executionRouter.TryResolveRoute(tool, out var route, out var template, out var legacySandboxRoute, out var sandboxMode))
         {
@@ -1441,7 +1450,8 @@ public sealed class OpenClawToolExecutor
         Session session,
         TurnContext turnCtx,
         CancellationToken ct,
-        McpCallerCredentialContext? callerCredentialContext)
+        McpCallerCredentialContext? callerCredentialContext,
+        Action<HarnessToolEvidence>? observe)
     {
         var context = new ToolExecutionContext
         {
@@ -1451,21 +1461,27 @@ public sealed class OpenClawToolExecutor
         };
 
         if (_toolTimeoutSeconds <= 0)
-            return await InvokeToolAsync(tool, argsJson, context, ct);
+            return await InvokeToolAsync(tool, argsJson, context, ct, observe);
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(_toolTimeoutSeconds));
-        return await InvokeToolAsync(tool, argsJson, context, timeoutCts.Token);
+        return await InvokeToolAsync(tool, argsJson, context, timeoutCts.Token, observe);
     }
 
     private static ValueTask<string> InvokeToolAsync(
         ITool tool,
         string argsJson,
-        ToolExecutionContext? context,
-        CancellationToken ct)
-        => tool is IToolWithContext contextualTool && context is not null
-            ? contextualTool.ExecuteAsync(argsJson, context, ct)
-            : tool.ExecuteAsync(argsJson, ct);
+        ToolExecutionContext context,
+        CancellationToken ct,
+        Action<HarnessToolEvidence>? observe)
+        => tool switch
+        {
+            FileReadTool file when observe is not null => file.ExecuteObservedAsync(argsJson, ct, observe),
+            WebFetchTool web when observe is not null => web.ExecuteObservedAsync(argsJson, ct, observe),
+            LoadSkillTool skill when observe is not null => skill.ExecuteObservedAsync(argsJson, ct, observe),
+            IToolWithContext contextual => contextual.ExecuteAsync(argsJson, context, ct),
+            _ => tool.ExecuteAsync(argsJson, ct)
+        };
 
     internal static AIFunctionDeclaration CreateDeclaration(ITool tool)
     {

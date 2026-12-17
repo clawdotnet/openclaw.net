@@ -52,11 +52,18 @@ internal sealed class HarnessEvidenceArchiveService(
         bool HasRunRecord(string sessionId, string? turnId) => sessionId == session.Id && turnId is not null && ids.Contains(turnId);
         var diskUsage = await ReadAuditTailAsync("turn-token-usage.jsonl", TurnTokenUsageJsonContext.Default.TurnTokenUsageRecord,
             item => HasRunRecord(item.SessionId, item.HarnessTurnId), ct);
-        var memoryUsage = providerUsage.RecentTurns(session.Id, limit: 256)
-            .Where(item => HasRunRecord(item.SessionId, item.HarnessTurnId));
+        var memoryUsage = providerUsage.RecentHarnessTurns(session.Id, limit: 256)
+            .Where(item => HasRunRecord(item.SessionId, item.HarnessTurnId)).ToArray();
         var legacyDiskTurns = diskUsage.Where(static item => item.HarnessCallOrdinal is null)
             .Select(static item => item.HarnessTurnId).ToHashSet(StringComparer.Ordinal);
         var usageKeys = new HashSet<(string?, int)>();
+        var toolsets = new Dictionary<string, HarnessToolset>(StringComparer.Ordinal);
+        void AddToolset(HarnessToolset toolset)
+        {
+            if (toolset.ToolsetSha256 is not null && !toolsets.ContainsKey(toolset.ToolsetSha256) && toolset.IsValid())
+                toolsets.Add(toolset.ToolsetSha256, toolset);
+        }
+
         var usage = diskUsage.Concat(memoryUsage.Reverse()
                 .Where(item => item.HarnessCallOrdinal is not null || !legacyDiskTurns.Contains(item.HarnessTurnId)))
             .Where(item => item.HarnessCallOrdinal is not { } ordinal || usageKeys.Add((item.HarnessTurnId, ordinal)))
@@ -64,6 +71,22 @@ internal sealed class HarnessEvidenceArchiveService(
             .ThenBy(static item => item.HarnessCallOrdinal)
             .Select(SanitizeUsage)
             .ToArray();
+        foreach (var exposure in diskUsage.Concat(memoryUsage).Select(static item => item.HarnessExposure))
+        {
+            if (exposure?.Tools is { } tools)
+                AddToolset(new(exposure.ToolsetSha256, tools));
+        }
+        // An entry that cannot be resolved here stays a bare digest, which readers treat as unknown detail.
+        var usedToolsets = usage.Select(static item => item.HarnessExposure?.ToolsetSha256).OfType<string>()
+            .ToHashSet(StringComparer.Ordinal);
+        if (!usedToolsets.IsSubsetOf(toolsets.Keys))
+        {
+            foreach (var toolset in await ReadAuditTailAsync(TurnTokenUsageAuditLog.ToolsetFileName,
+                TurnTokenUsageJsonContext.Default.HarnessToolset, item => item.ToolsetSha256 is { } id && usedToolsets.Contains(id), ct))
+                AddToolset(toolset);
+        }
+        var usedDetail = toolsets.Where(item => usedToolsets.Contains(item.Key)).OrderBy(static item => item.Key, StringComparer.Ordinal)
+            .Select(static item => item.Value).ToArray();
         var diskAudits = await ReadAuditTailAsync("tool-audit.jsonl", ToolAuditJsonContext.Default.ToolAuditEntry,
             item => HasRunRecord(item.SessionId, item.HarnessTurnId), ct);
         var audits = diskAudits.Concat(toolAudit.SnapshotRecent(256).Where(item => HasRunRecord(item.SessionId, item.HarnessTurnId)))
@@ -79,6 +102,7 @@ internal sealed class HarnessEvidenceArchiveService(
             Turns = turns.Where(turn => ids.Contains(turn.TurnId)).ToArray(),
             History = history.Select(item => item with { Turn = SanitizeHistory(item.Turn, sanitationGaps) }).ToArray(),
             Usage = usage,
+            Toolsets = usedDetail.Length == 0 ? null : usedDetail,
             ToolAudits = audits
         };
         var gaps = (await FindGapsAsync(rootId, trace, ct)).Concat(sanitationGaps).Order(StringComparer.Ordinal).ToArray();
@@ -89,7 +113,22 @@ internal sealed class HarnessEvidenceArchiveService(
             ObservedAtUtc = root?.CompletedAtUtc ?? DateTimeOffset.UtcNow,
             Provenance = rootId
         };
-        return await store.SaveAsync(session.Id, rootId, root?.HarnessSnapshotId, gaps, trace, outcome, ct);
+        try
+        {
+            return await store.SaveAsync(session.Id, rootId, root?.HarnessSnapshotId, gaps, trace, outcome, ct);
+        }
+        catch (HarnessEvidenceCapacityException) when (usage.Any(static item => item.HarnessExposure is not null))
+        {
+            // Give up the per-tool and per-skill detail before refusing the whole turn. The toolset digests stay.
+            var reduced = trace with
+            {
+                Toolsets = null,
+                Usage = usage.Select(static item => item.HarnessExposure is { } exposure
+                    ? item with { HarnessExposure = exposure with { VisibleSkillIds = null } } : item).ToArray()
+            };
+            return await store.SaveAsync(session.Id, rootId, root?.HarnessSnapshotId,
+                gaps.Append("call_detail_omitted_for_size:" + rootId).Order(StringComparer.Ordinal).ToArray(), reduced, outcome, ct);
+        }
     }
 
     public Task<HarnessEvidenceOutcome?> AppendFeedbackAsync(string id, string actor, string note, CancellationToken ct)
@@ -278,6 +317,7 @@ internal sealed class HarnessEvidenceArchiveService(
 
     private TurnTokenUsageRecord SanitizeUsage(TurnTokenUsageRecord usage) => usage with
     {
+        HarnessExposure = usage.HarnessExposure is { } exposure && exposure.IsValid() ? exposure with { Tools = null } : null,
         ChannelId = Clean(usage.ChannelId),
         CorrelationId = CleanOptional(usage.CorrelationId),
         ProviderId = Clean(usage.ProviderId),
@@ -291,6 +331,8 @@ internal sealed class HarnessEvidenceArchiveService(
         HarnessSnapshotId = audit.HarnessSnapshotId,
         ToolName = Clean(audit.ToolName),
         AuditOrdinal = audit.HarnessAuditOrdinal,
+        HarnessResult = !audit.Failed && !audit.TimedOut && audit.HarnessResult is { } result &&
+            result.IsValidFor(audit.ToolName) ? result : null,
         TimestampUtc = audit.TimestampUtc,
         DurationMs = audit.DurationMs,
         Failed = audit.Failed,

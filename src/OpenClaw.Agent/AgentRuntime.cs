@@ -418,7 +418,7 @@ public sealed class AgentRuntime : IAgentRuntime
             using var turnRoutingScope = await ApplyTurnRoutingAsync(session, userMessage, resumeCheckpoint is not null, responseSchema, ct);
 
         // Build conversation for LLM
-        var messages = BuildMessages(session, exactLatestToolBatch: resumeCheckpoint is not null, userMessage: userMessage);
+        var messages = BuildMessages(session, exactLatestToolBatch: resumeCheckpoint is not null, userMessage: userMessage, capture: turnCtx);
         if (resumeCheckpoint is not null)
         {
             messages.Insert(1, new ChatMessage(ChatRole.System, AgentCheckpointManager.BuildCheckpointResumeInstruction(resumeCheckpoint)));
@@ -489,6 +489,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 return AgentTurnResult.Completed(contractBudgetMessage);
             }
 
+            var exposure = HarnessCallCapture.Capture(turnCtx, chatOptions);
             LlmExecutionResult? executionResult = null;
             var llmSw = Stopwatch.StartNew();
             try
@@ -579,7 +580,7 @@ public sealed class AgentRuntime : IAgentRuntime
                     ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, inputTokens, _skillPromptLength)
                     : new InputTokenComponentEstimate(),
                 isEstimated: response.Usage is null,
-                turnCtx: turnCtx);
+                turnCtx: turnCtx, exposure: exposure.WithModel(response.ModelId));
 
             if (TryRejectContractBudget(session, out contractBudgetMessage))
             {
@@ -771,7 +772,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
             using var turnRoutingScope = await ApplyTurnRoutingAsync(session, userMessage, resumeCheckpoint is not null, responseSchema: null, ct);
 
-        var messages = BuildMessages(session, exactLatestToolBatch: resumeCheckpoint is not null, userMessage: userMessage);
+        var messages = BuildMessages(session, exactLatestToolBatch: resumeCheckpoint is not null, userMessage: userMessage, capture: turnCtx);
         if (resumeCheckpoint is not null)
         {
             messages.Insert(1, new ChatMessage(ChatRole.System, AgentCheckpointManager.BuildCheckpointResumeInstruction(resumeCheckpoint)));
@@ -837,6 +838,7 @@ public sealed class AgentRuntime : IAgentRuntime
 
             // Stream the LLM response, collecting chunks and tool calls.
             // We buffer events because C# doesn't allow yield in try/catch.
+            var exposure = HarnessCallCapture.Capture(turnCtx, chatOptions);
             var streamResult = await StreamLlmCollectAsync(session, messages, chatOptions, turnCtx, ct);
 
             // Redact the complete buffered text so secrets split across provider chunks cannot leak.
@@ -880,7 +882,7 @@ public sealed class AgentRuntime : IAgentRuntime
                             ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, streamResult.InputTokens, _skillPromptLength)
                             : new InputTokenComponentEstimate(),
                         isEstimated: isUsageEstimated,
-                        turnCtx: turnCtx);
+                        turnCtx: turnCtx, exposure: exposure.WithModel(streamResult.ReportedModelId));
             }
 
             if (TryRejectContractBudget(session, out contractBudgetMessage))
@@ -975,9 +977,9 @@ public sealed class AgentRuntime : IAgentRuntime
 
     private void RecordTurnUsage(Session session, string providerId, string modelId,
         long inputTokens, long outputTokens, long cacheReadTokens, long cacheWriteTokens,
-        InputTokenComponentEstimate estimatedInputTokensByComponent, bool isEstimated, TurnContext turnCtx)
+        InputTokenComponentEstimate estimatedInputTokensByComponent, bool isEstimated, TurnContext turnCtx, HarnessCallExposure? exposure)
         => _accounting.RecordTurnUsage(session, providerId, modelId, inputTokens, outputTokens,
-            cacheReadTokens, cacheWriteTokens, estimatedInputTokensByComponent, isEstimated, turnCtx);
+            cacheReadTokens, cacheWriteTokens, estimatedInputTokensByComponent, isEstimated, turnCtx, exposure);
 
     private ValueTask<bool> TryInjectRecallAsync(List<ChatMessage> messages, string userMessage, CancellationToken ct)
         => _contextAssembler.TryInjectRecallAsync(messages, userMessage, ct);
@@ -1005,8 +1007,9 @@ public sealed class AgentRuntime : IAgentRuntime
         Session session, List<ChatMessage> messages, ChatOptions options, TurnContext turnCtx, CancellationToken ct)
     {
         var started = Stopwatch.GetTimestamp();
+        var exposure = HarnessCallCapture.Capture(turnCtx, options);
         var result = await CallLlmWithResilienceAsync(session, messages, options, turnCtx, ct);
-        _accounting.RecordLlmResultUsage(session, turnCtx, Stopwatch.GetElapsedTime(started), messages, result, skillPromptLength: 0);
+        _accounting.RecordLlmResultUsage(session, turnCtx, Stopwatch.GetElapsedTime(started), messages, result, skillPromptLength: 0, exposure);
         return result;
     }
 
@@ -1109,10 +1112,12 @@ public sealed class AgentRuntime : IAgentRuntime
             attribution?.AttachContext(compactionTurnCtx);
 
             var summarySw = Stopwatch.StartNew();
+            HarnessCallCapture.RecordSkills(compactionTurnCtx, []);
+            var exposure = HarnessCallCapture.Capture(compactionTurnCtx, summaryOptions);
             var response = await CallLlmWithResilienceAsync(session, summaryMessages, summaryOptions, compactionTurnCtx, ct);
             summarySw.Stop();
 
-            _accounting.RecordLlmResultUsage(session, compactionTurnCtx, summarySw.Elapsed, summaryMessages, response, skillPromptLength: 0);
+            _accounting.RecordLlmResultUsage(session, compactionTurnCtx, summarySw.Elapsed, summaryMessages, response, skillPromptLength: 0, exposure);
 
             var summary = response.Response.Text ?? "";
 
@@ -1147,14 +1152,15 @@ public sealed class AgentRuntime : IAgentRuntime
         }
     }
 
-    private List<ChatMessage> BuildMessages(Session session, bool exactLatestToolBatch = false, string? userMessage = null)
-        => _contextAssembler.BuildMessages(session, _maxHistoryTurns, exactLatestToolBatch, GetSystemPrompt(session, userMessage));
+    private List<ChatMessage> BuildMessages(Session session, bool exactLatestToolBatch = false, string? userMessage = null, TurnContext? capture = null)
+        => _contextAssembler.BuildMessages(session, _maxHistoryTurns, exactLatestToolBatch, GetSystemPrompt(session, userMessage, capture));
 
-    private string GetSystemPrompt(Session session, string? userMessage = null)
+    private string GetSystemPrompt(Session session, string? userMessage = null, TurnContext? capture = null)
     {
         RetireInactiveLesson();
         if (_toolExecutor.GetAudienceProfile(session) is { IncludePrivateContext: false })
         {
+            HarnessCallCapture.RecordSkills(capture, []);
             var publicPrompt = AgentSystemPromptBuilder.ApplyResponseMode(
                 AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, false), session.ResponseMode);
             return string.IsNullOrWhiteSpace(session.SystemPromptOverride)
@@ -1166,6 +1172,7 @@ public sealed class AgentRuntime : IAgentRuntime
         lock (_skillGate)
         {
             systemPrompt = _systemPrompt;
+            IReadOnlyList<SkillDefinition>? projected = null;
 
             // Per-turn projection resolution: when a user message is available and any
             // loaded skill has projection contracts, resolve them to patch skill instructions
@@ -1185,6 +1192,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 if (hasProjectionSkills)
                 {
                     var effectiveSkills = ResolveSkillsForTurn(_loadedSkills, userMessage, out blockedRoutes, out var projectionPatches);
+                    projected = effectiveSkills;
                     var skillSection = SkillPromptBuilder.BuildIndex(effectiveSkills, _skillsConfig?.InstructionPrompt);
                     var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
                     systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
@@ -1193,6 +1201,9 @@ public sealed class AgentRuntime : IAgentRuntime
                         systemPrompt += "\n\n[Skill Projection Patches]\n" + projectionPatches.Trim();
                 }
             }
+            if (capture?.HarnessEvidenceEnabled == true)
+                HarnessCallCapture.RecordSkills(capture, projected ?? (_metaSkillsEnabled
+                    ? _loadedSkills : _loadedSkills.Where(static s => s.Kind != SkillKind.Meta)));
         }
 
         systemPrompt = AgentSystemPromptBuilder.ApplyResponseMode(systemPrompt, session.ResponseMode);

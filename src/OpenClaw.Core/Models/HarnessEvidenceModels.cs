@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace OpenClaw.Core.Models;
 
 public sealed record HarnessEvidenceCounts
@@ -32,6 +34,9 @@ public sealed record HarnessEvidenceTrace
     public IReadOnlyList<HarnessEvidenceHistory> History { get; init; } = [];
     public IReadOnlyList<TurnTokenUsageRecord> Usage { get; init; } = [];
     public IReadOnlyList<HarnessEvidenceToolAudit> ToolAudits { get; init; } = [];
+    /// <summary>Each advertised tool list used in this trace, keyed by the digest in the usage entries.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HarnessToolset>? Toolsets { get; init; }
 }
 
 public sealed record HarnessEvidenceHistory(int Position, ChatTurn Turn);
@@ -42,12 +47,14 @@ public sealed record HarnessEvidenceToolAudit
     public required string TurnId { get; init; }
     public string? HarnessSnapshotId { get; init; }
     public required string ToolName { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessToolEvidence? HarnessResult { get; init; }
     public int? AuditOrdinal { get; init; }
     public required DateTimeOffset TimestampUtc { get; init; }
     public double DurationMs { get; init; }
     public bool Failed { get; init; }
     public bool TimedOut { get; init; }
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedOutcome { get; init; }
     public int ArgumentsBytes { get; init; }
     public int ResultBytes { get; init; }
