@@ -295,6 +295,7 @@ internal sealed class HarnessEvidenceArchiveService(
         DurationMs = audit.DurationMs,
         Failed = audit.Failed,
         TimedOut = audit.TimedOut,
+        ReportedOutcome = CleanOptional(audit.ReportedOutcome),
         ArgumentsBytes = audit.ArgumentsBytes,
         ResultBytes = audit.ResultBytes,
         GovernanceAction = CleanOptional(audit.GovernanceAction),

@@ -47,6 +47,8 @@ public sealed record HarnessEvidenceToolAudit
     public double DurationMs { get; init; }
     public bool Failed { get; init; }
     public bool TimedOut { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportedOutcome { get; init; }
     public int ArgumentsBytes { get; init; }
     public int ResultBytes { get; init; }
     public string? GovernanceAction { get; init; }

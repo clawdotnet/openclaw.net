@@ -3,10 +3,14 @@ using System.Text.Json;
 using OpenClaw.Agent;
 using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
 using OpenClaw.Diagnosis;
 using OpenClaw.Isolation;
 
 namespace OpenClaw.Gateway;
+
+/// <summary>The worker could not start or run. The archive itself is not at fault.</summary>
+internal sealed class HarnessAnalyzerUnavailableException(Exception inner) : Exception("Isolated analyzer unavailable.", inner);
 
 /// <summary>Only this trusted side resolves archive IDs, evidence, the active base and the review queue.</summary>
 internal sealed class HarnessLessonService(
@@ -27,7 +31,15 @@ internal sealed class HarnessLessonService(
         try
         {
             var (input, manifests) = await ResolveAsync(scope, runtime, ct);
-            var candidate = await Worker(directory, input, ct);
+            string? candidate;
+            try
+            {
+                candidate = await Worker(directory, input, ct);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                throw new HarnessAnalyzerUnavailableException(ex);
+            }
             var diagnosis = HarnessDiagnosis.Analyze(input);
             if (diagnosis is null && candidate is null)
                 return null;
@@ -101,6 +113,11 @@ internal sealed class HarnessLessonService(
             {
                 if (!HarnessDiagnosis.Supported(audit.ToolName))
                     continue;
+                // A refused read is neither a recoverable failure nor a successful read.
+                if (audit.ReportedOutcome == ToolReadReport.Denied || audit.Failed && calls.Any(c =>
+                        c.HarnessInvocationId == audit.InvocationId && c.HarnessTurnId == manifest.TurnId &&
+                        c.ToolName == audit.ToolName && c.ResultStatus == ToolResultStatuses.Blocked))
+                    continue;
                 if (events.Count >= 128 || audit.AuditOrdinal is null || audit.HarnessSnapshotId != snapshotId ||
                     !snapshot.Inputs.Any(i => i.Kind == HarnessSnapshotInputKinds.Tool && i.Name == audit.ToolName) ||
                     !calls.Any(c => c.HarnessInvocationId == audit.InvocationId && c.HarnessAuditOrdinal == audit.AuditOrdinal &&
@@ -108,7 +125,8 @@ internal sealed class HarnessLessonService(
                         c.ResultStatus == (audit.Failed ? ToolResultStatuses.Failed : ToolResultStatuses.Completed) &&
                         (c.FailureCode == ToolFailureCodes.Timeout) == audit.TimedOut))
                     throw Conflict();
-                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" : "completed"));
+                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" :
+                    audit.ReportedOutcome ?? "completed"));
             }
             traces.Add(new(traces.Count, events.ToArray()));
         }

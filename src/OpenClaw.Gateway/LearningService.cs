@@ -26,6 +26,7 @@ internal sealed class LearningService
     private readonly GatewayRuntimeHolder? _runtimeHolder;
     private readonly HashSet<string>? _configuredDeliveryChannelIds;
     private readonly HarnessCandidateValidationService? _candidateValidation;
+    private readonly SemaphoreSlim _proposalGate = new(1, 1);
 
     public LearningService(
         LearningConfig config,
@@ -413,6 +414,12 @@ internal sealed class LearningService
 
     public async ValueTask<LearningProposal?> ApproveAsync(string proposalId, IAgentRuntime runtime, CancellationToken ct)
     {
+        using var _ = await LockProposalsAsync(ct);
+        return await ApproveLockedAsync(proposalId, runtime, ct);
+    }
+
+    private async ValueTask<LearningProposal?> ApproveLockedAsync(string proposalId, IAgentRuntime runtime, CancellationToken ct)
+    {
         var proposal = await _proposalStore.GetProposalAsync(proposalId, ct);
         if (proposal is null)
             return null;
@@ -532,6 +539,12 @@ internal sealed class LearningService
 
     public async ValueTask<LearningProposal?> RejectAsync(string proposalId, string? reason, CancellationToken ct)
     {
+        using var _ = await LockProposalsAsync(ct);
+        return await RejectLockedAsync(proposalId, reason, ct);
+    }
+
+    private async ValueTask<LearningProposal?> RejectLockedAsync(string proposalId, string? reason, CancellationToken ct)
+    {
         var proposal = await _proposalStore.GetProposalAsync(proposalId, ct);
         if (proposal is null)
             return null;
@@ -558,6 +571,12 @@ internal sealed class LearningService
     }
 
     public async ValueTask<LearningProposal?> RollbackAsync(string proposalId, string? reason, IAgentRuntime? runtime, CancellationToken ct)
+    {
+        using var _ = await LockProposalsAsync(ct);
+        return await RollbackLockedAsync(proposalId, reason, runtime, ct);
+    }
+
+    private async ValueTask<LearningProposal?> RollbackLockedAsync(string proposalId, string? reason, IAgentRuntime? runtime, CancellationToken ct)
     {
         var proposal = await _proposalStore.GetProposalAsync(proposalId, ct);
         if (proposal is null)
@@ -604,12 +623,24 @@ internal sealed class LearningService
         return rolledBack;
     }
 
+    // Reviews, evidence imports and deployments each rewrite the whole proposal, so they must not overlap.
+    private async Task<IDisposable> LockProposalsAsync(CancellationToken ct)
+    {
+        await _proposalGate.WaitAsync(ct);
+        return new ProposalLock(_proposalGate);
+    }
+
+    private sealed class ProposalLock(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
     // A harness deployment verifies its rollback source against the approved draft that owns the skill.
     private async Task EnsureNoDeploymentUsesSkillAsync(LearningProposal draft, CancellationToken ct)
     {
         var deployments = await _proposalStore.ListProposalsAsync(LearningProposalStatus.Approved, LearningProposalKind.HarnessChange, ct);
         var dependent = deployments.FirstOrDefault(item =>
-            item.HarnessApplication is { } application && application.State != HarnessApplicationStates.RolledBack &&
+            item.HarnessApplication is { } application && application.State is not (HarnessApplicationStates.RolledBack or HarnessApplicationStates.Retired) &&
             item.HarnessEvolution?.Candidate?.Payload.Edits.Any(edit =>
                 string.Equals(edit.Skill?.Name, draft.SkillName, StringComparison.OrdinalIgnoreCase)) == true);
         if (dependent is not null)
@@ -620,7 +651,7 @@ internal sealed class LearningService
     private bool CannotBeAppliedAgain(LearningProposal item) =>
         item is { Status: LearningProposalStatus.Approved, HarnessEvolution.Candidate: not null } &&
         (item.HarnessApplication is { } application
-            ? application.State == HarnessApplicationStates.RolledBack
+            ? application.State is HarnessApplicationStates.RolledBack or HarnessApplicationStates.Retired
             : _config.HarnessApplyEnabled && item.ReviewedAtUtc is { } reviewed &&
               DateTimeOffset.UtcNow - reviewed > HarnessDeploymentService.ReviewLifetime);
 
@@ -1814,6 +1845,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
 
     internal async Task LinkLessonExperimentAsync(string id, HarnessComparisonEnvelope signed, CancellationToken ct)
     {
+        using var _ = await LockProposalsAsync(ct);
         var current = await GetAsync(id, ct);
         if (current?.HarnessEvolution is not { Lesson: { } lesson } harness ||
             signed.Report.CandidateDigest != harness.Candidate?.PayloadDigest || signed.Report.ProposalId != id)
@@ -1830,6 +1862,9 @@ Use it when repeated requests resemble the sessions that produced this draft.
 
     internal async ValueTask<LearningProposal> SaveApplicationAsync(LearningProposal proposal, HarnessApplication application, CancellationToken ct)
     {
+        using var _ = await LockProposalsAsync(ct);
+        // The caller may hold an older copy. Keep evidence and review decisions saved since it was read.
+        proposal = await _proposalStore.GetProposalAsync(proposal.Id, ct) ?? proposal;
         if (proposal.HarnessApplication == application)
             return proposal;
         var updated = CopyProposal(proposal, application: application, statusUpdatedAtUtc: DateTimeOffset.UtcNow);

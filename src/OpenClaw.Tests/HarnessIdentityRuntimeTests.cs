@@ -461,6 +461,32 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false, "missing.txt", "failure")]
+    [InlineData(true, "missing.txt", "failure")]
+    [InlineData(false, "denied.txt", "denied")]
+    [InlineData(false, "present.txt", null)]
+    [InlineData(true, "present.txt", null)]
+    public async Task Run_WhenReadReturnsErrorText_ShouldAuditTheReportedOutcome(bool maf, string file, string? expected)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var allowed = Directory.CreateDirectory(Path.Join(_storage, "allowed")).FullName;
+        await File.WriteAllTextAsync(Path.Join(allowed, "present.txt"), "Error: this is file content.", Ct);
+        var path = Path.Join(file == "denied.txt" ? _storage : allowed, file);
+        var provider = new Provider
+        {
+            RequestTool = true, ToolName = "read_file", Arguments = new Dictionary<string, object?> { ["path"] = path }
+        };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true,
+            tools: [new OpenClaw.Agent.Tools.FileReadTool(new ToolingConfig { AllowedReadRoots = [allowed] })]);
+
+        await runtime.RunAsync(NewSession(), "read it", Ct);
+
+        var audit = Assert.Single(_audit.SnapshotRecent(10));
+        Assert.Equal(expected, audit.ReportedOutcome);
+        Assert.False(audit.Failed);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Run_WhenLessonExpiredBeforeTurn_ShouldAttributeOnlyTheRemainingCatalog(bool maf)
