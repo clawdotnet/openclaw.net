@@ -2681,8 +2681,10 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.Contains(digest, Assert.Single(usage.RecentHarnessTurns("private-evidence")).HarnessExposure!.VisibleSkillIds!);
     }
 
-    [Fact]
-    public async Task ToolAudit_WhenHarnessResultIsRecorded_ShouldOmitPrivateEvidence()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ToolAudit_WhenHarnessResultIsRecorded_ShouldOmitPrivateEvidence(bool completed)
     {
         await using var harness = await CreateHarnessAsync(nonLoopbackBind: true,
             configureServices: static (services, _) => services.AddSingleton(static provider => new ToolAuditLog(null)));
@@ -2691,7 +2693,8 @@ public sealed partial class GatewayAdminEndpointTests
         {
             TimestampUtc = DateTimeOffset.UtcNow, ToolName = "read_file", SessionId = "private-evidence",
             ChannelId = "api", SenderId = "operator", CorrelationId = "test", DurationMs = 1,
-            Failed = false, TimedOut = false, HarnessResult = new("complete")
+            Failed = !completed, TimedOut = false, HarnessResult = completed ? new("complete") : null,
+            ReadOperation = new(new string('f', 32), 1)
         });
 
         using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/audit/tools");
@@ -2702,7 +2705,10 @@ public sealed partial class GatewayAdminEndpointTests
         var record = Assert.Single(payload.RootElement.EnumerateArray());
         Assert.Equal("read_file", record.GetProperty("toolName").GetString());
         Assert.False(record.TryGetProperty("harnessResult", out _));
-        Assert.NotNull(Assert.Single(audit.SnapshotRecent()).HarnessResult);
+        Assert.False(record.TryGetProperty("readOperation", out _));
+        var retained = Assert.Single(audit.SnapshotRecent());
+        Assert.Equal(completed, retained.HarnessResult is not null);
+        Assert.NotNull(retained.ReadOperation);
     }
 
     [Fact]
@@ -2831,6 +2837,53 @@ public sealed partial class GatewayAdminEndpointTests
         var indexJson = await indexResponse.Content.ReadAsStringAsync(ct);
         Assert.Contains(manifest.Id, indexJson);
         Assert.DoesNotContain("Archived prompt", indexJson);
+    }
+
+    [Fact]
+    public async Task HarnessArchive_WhenComparingReadRetries_ShouldAuthorizeAndShowFirstObservedDivergence()
+    {
+        await using var harness = await CreateArchiveHarnessAsync(analyzer: false);
+        var ct = TestContext.Current.CancellationToken;
+        var store = harness.App.Services.GetRequiredService<HarnessEvidenceArchiveStore>();
+        var left = await HarnessReadTimelineTests.SaveAsync(store, recovered: false);
+        var right = await HarnessReadTimelineTests.SaveAsync(store);
+        var route = $"/admin/harness/archive/{left}/compare/";
+        using var denied = await harness.Client.GetAsync(route + right, ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+
+        async Task<HttpResponseMessage> Compare(string id)
+        {
+            using var request = ArchiveRequest(HttpMethod.Get, route + id, harness.AuthToken);
+            return await harness.Client.SendAsync(request, ct);
+        }
+
+        using var response = await Compare(right);
+        response.EnsureSuccessStatusCode();
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        var json = await response.Content.ReadAsStringAsync(ct);
+        Assert.DoesNotContain("private-", json);
+        var original = (await store.ReadAsync(right, ct))!;
+        Assert.DoesNotContain(original.Trace.ToolAudits[0].ReadOperation!.Id, json);
+        var comparison = JsonSerializer.Deserialize(json, CoreJsonContext.Default.HarnessReadComparison)!;
+        Assert.Equal(2, comparison.FirstDifference);
+        Assert.Null(comparison.Left[0].RecoveredBy);
+        Assert.Equal(2, comparison.Right[0].RecoveredBy);
+        Assert.Equal(1, comparison.Right[1].Operation);
+        Assert.Equal(2, comparison.Left[1].Operation);
+        Assert.Equal("timeout", comparison.Right[0].Outcome);
+
+        using var equivalent = await Compare(await HarnessReadTimelineTests.SaveAsync(store, recovered: false));
+        equivalent.EnsureSuccessStatusCode();
+        Assert.Null(JsonSerializer.Deserialize(await equivalent.Content.ReadAsStringAsync(ct),
+            CoreJsonContext.Default.HarnessReadComparison)!.FirstDifference);
+        using var same = await Compare(left);
+        Assert.Equal(HttpStatusCode.BadRequest, same.StatusCode);
+        using var crossSession = await Compare(await HarnessReadTimelineTests.SaveAsync(store, session: "other"));
+        Assert.Equal(HttpStatusCode.Conflict, crossSession.StatusCode);
+        using var crossSnapshot = await Compare(await HarnessReadTimelineTests.SaveAsync(store, "hs_" + new string('c', 32)));
+        Assert.Equal(HttpStatusCode.Conflict, crossSnapshot.StatusCode);
+        using var missing = await Compare(new string('f', 32));
+        Assert.Equal(HttpStatusCode.NotFound, missing.StatusCode);
     }
 
     private static Task<GatewayTestHarness> CreateArchiveHarnessAsync(bool analyzer)

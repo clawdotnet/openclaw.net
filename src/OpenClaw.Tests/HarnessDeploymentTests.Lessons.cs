@@ -39,7 +39,9 @@ public sealed partial class HarnessDeploymentTests
         {
             Worker = worker ?? ((_, input, _) =>
             {
-                Assert.DoesNotContain(Injection, JsonSerializer.Serialize(input, DiagnosisJson.Default.DiagnosisInput));
+                var payload = JsonSerializer.Serialize(input, DiagnosisJson.Default.DiagnosisInput);
+                Assert.DoesNotContain(Injection, payload);
+                Assert.DoesNotContain("private-", payload);
                 var diagnosis = HarnessDiagnosis.Analyze(input);
                 return Task.FromResult(diagnosis is null ? null :
                     JsonSerializer.Serialize(diagnosis.Candidate, CoreJsonContext.Default.HarnessCandidateRequest));
@@ -86,7 +88,7 @@ public sealed partial class HarnessDeploymentTests
 
     private static async Task<HarnessAnalysisRequest> ScopeAsync(HarnessEvidenceArchiveStore archive, IAgentRuntime runtime)
         => new("scope", [await CaptureAsync(archive, runtime), await CaptureAsync(archive, runtime),
-            await CaptureAsync(archive, runtime, timeout: false)], "fix");
+            await HarnessReadTimelineTests.SaveAsync(archive, runtime.CurrentHarnessSnapshotId)], "fix");
 
     [Fact]
     public async Task AnalyzeAsync_WhenOffInvalidOrCrossScope_ShouldNeverStartWorker()
@@ -357,6 +359,17 @@ public sealed partial class HarnessDeploymentTests
         Assert.Equal(cue, lesson.Cue);
         Assert.Equal(2, lesson.Sources.Count(s => s.Supporting));
         Assert.DoesNotContain(lesson.Sources, s => s.Contrary);
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_WhenReportedOutcomeContainsFreeText_ShouldRefuseBeforeWorker()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive, (_, _, _) => throw new InvalidOperationException("Worker started"));
+        var runtime = Start(lessons: analyzer);
+        var bad = await HarnessReadTimelineTests.SaveAsync(archive, runtime.CurrentHarnessSnapshotId, reported: Injection);
+        var scope = new HarnessAnalysisRequest("scope", [bad, await CaptureAsync(archive, runtime)], "fix");
+        await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => analyzer.AnalyzeAsync(scope, runtime, Ct));
     }
 
     [Fact]

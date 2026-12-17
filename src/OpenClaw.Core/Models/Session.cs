@@ -1810,6 +1810,7 @@ public sealed class SessionDelegationChildSummary
 [JsonSerializable(typeof(HarnessEvidenceManifest))]
 [JsonSerializable(typeof(List<HarnessEvidenceManifest>))]
 [JsonSerializable(typeof(HarnessEvidenceRun))]
+[JsonSerializable(typeof(HarnessReadComparison))]
 [JsonSerializable(typeof(HarnessEvidenceTrace))]
 [JsonSerializable(typeof(List<HarnessEvidenceOutcome>))]
 [JsonSerializable(typeof(HarnessEvidenceOutcome))]
