@@ -168,6 +168,8 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
         var record = new OpenClaw.Core.Models.TurnTokenUsageRecord
         {
             CorrelationId = executionContext.TurnContext.CorrelationId,
+            HarnessSnapshotId = executionContext.TurnContext.HarnessSnapshotId,
+            HarnessTurnId = executionContext.TurnContext.HarnessTurnId,
             SessionId = executionContext.Session.Id,
             ChannelId = executionContext.Session.ChannelId,
             ProviderId = providerId,
@@ -189,16 +191,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
             return;
         }
 
-        _providerUsage.RecordTurn(
-            record.SessionId,
-            record.ChannelId,
-            record.ProviderId,
-            record.ModelId,
-            record.InputTokens,
-            record.OutputTokens,
-            record.CacheReadTokens,
-            record.CacheWriteTokens,
-            record.EstimatedInputTokensByComponent);
+        _providerUsage.RecordTurn(record);
 
         _logger?.LogDebug(
             "[{CorrelationId}] MAF chat client completed provider={ProviderId} model={ModelId} input={InputTokens} output={OutputTokens}",

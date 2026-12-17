@@ -369,6 +369,7 @@ internal static partial class RuntimeInitializationExtensions
             RequireToolApproval = requireToolApproval,
             ApprovalRequiredTools = approvalRequiredTools,
             TurnTokenUsageObserver = services.GetService<ITurnTokenUsageObserver>(),
+            HarnessSnapshotSink = services.GetService<IHarnessSnapshotSink>(),
             ToolSandbox = toolSandbox,
             ToolGovernance = services.GetRequiredService<IToolGovernanceService>(),
             PlanExecuteVerify = services.GetService<IPlanExecuteVerifyOrchestrator>(),

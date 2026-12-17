@@ -47,3 +47,22 @@ public sealed class HarnessSnapshot
     public IReadOnlyList<string> MissingInputs { get; init; } = [];
     public DateTimeOffset CreatedAtUtc { get; init; }
 }
+
+public static class HarnessTurnAttributionStatuses
+{
+    public const string Stable = "stable";
+    public const string Mixed = "mixed";
+    public const string Incomplete = "incomplete";
+}
+
+/// <summary>Terminal record of the harness definition observed during execution.</summary>
+public sealed record HarnessTurnAttribution
+{
+    public required string TurnId { get; init; }
+    public string? ParentTurnId { get; init; }
+    public string? ResumeCheckpointId { get; init; }
+    public string? HarnessSnapshotId { get; init; }
+    public required string Kind { get; init; }
+    public required string Status { get; init; }
+    public DateTimeOffset CompletedAtUtc { get; init; }
+}
