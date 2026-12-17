@@ -10,5 +10,8 @@ public sealed record HarnessLesson(
     string EvaluatorVersion, string ScenarioId, DateTimeOffset ExpiresAtUtc, string Revalidation,
     HarnessLessonSource[] Sources, string[] SupportingExperimentIds, string[] ContraryExperimentIds)
 {
-    public HarnessLessonExperiment[] Experiments { get; init; } = [];
+    private readonly HarnessLessonExperiment[] _experiments = [];
+
+    /// <summary>Lessons saved before this property existed are read back with null here.</summary>
+    public HarnessLessonExperiment[] Experiments { get => _experiments; init => _experiments = value ?? []; }
 }

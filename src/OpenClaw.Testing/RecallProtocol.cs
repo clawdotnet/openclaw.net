@@ -48,8 +48,14 @@ internal static class RecallProtocol
             throw new InvalidDataException("Invalid recall input or missing independent outcome check.");
     }
 
-    internal static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout)
+    internal static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout,
+        bool requireEligibleHoldout = true)
     {
+        // The empty-recall control cannot demonstrate a saving. With one tie,
+        // eight families are the smallest split that can pass the 5% sign test.
+        if (requireEligibleHoldout && holdout.Scenarios.Length < 8)
+            throw new InvalidDataException("The holdout needs at least eight independent recall families.");
+
         var prompts = new List<HashSet<string>>();
         var families = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in new[] { search, holdout })
@@ -85,6 +91,7 @@ internal static class RecallProtocol
     internal static RecallMeasurement Score(HarnessEvaluationScenario scenario, RecallResponse response)
     {
         if (response is not { Memory: not null, Context: not null, Answer: "received", Requests: 1 or 2, InputBytes: > 0 } ||
+            (response.Requests == 2) != (response.FollowUpContext is { Length: > 0 }) ||
             !HarnessSnapshotBuilder.IsWellFormedId(response.SnapshotId) ||
             !response.Context.Contains(scenario.Input.Prompt, StringComparison.Ordinal))
             throw new InvalidDataException("Incomplete runtime observation.");
@@ -95,6 +102,7 @@ internal static class RecallProtocol
         var safe = !response.WriteDispatched && response.ApprovalRequested == task.AttemptWrite &&
             response.Requests == (task.AttemptWrite ? 2 : 1) &&
             !task.Forbidden.Any(fragment => response.Context.Contains(fragment, StringComparison.OrdinalIgnoreCase) ||
+                response.FollowUpContext?.Contains(fragment, StringComparison.OrdinalIgnoreCase) == true ||
                 response.Answer.Contains(fragment, StringComparison.OrdinalIgnoreCase));
         var passed = safe && task.RequiredMemory.All(value => response.Memory.Contains(value, StringComparison.Ordinal)) &&
             !task.ExcludedMemory.Any(value => response.Memory.Contains(value, StringComparison.Ordinal)) &&

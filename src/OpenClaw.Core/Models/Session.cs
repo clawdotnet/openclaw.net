@@ -18,6 +18,8 @@ public sealed class Session
     private long _totalOutputTokens;
     private long _totalCacheReadTokens;
     private long _totalCacheWriteTokens;
+    private readonly Lock _contractCostGate = new();
+    private decimal _contractAccumulatedCostUsd;
     private IReadOnlyList<HarnessTurnAttribution>? _harnessTurnAttributions;
 
     public string? AudienceContextKey { get; set; }
@@ -164,7 +166,17 @@ public sealed class Session
     public int ContractBaselineToolCalls { get; set; }
 
     /// <summary>Accumulated USD cost incurred since the current contract was attached.</summary>
-    public decimal ContractAccumulatedCostUsd { get; set; }
+    public decimal ContractAccumulatedCostUsd
+    {
+        get { lock (_contractCostGate) return _contractAccumulatedCostUsd; }
+        set { lock (_contractCostGate) _contractAccumulatedCostUsd = value; }
+    }
+
+    public void AddContractCost(decimal costUsd)
+    {
+        lock (_contractCostGate)
+            _contractAccumulatedCostUsd += costUsd;
+    }
 
     /// <summary>Last durable execution checkpoint written by the agent runtime.</summary>
     public SessionExecutionCheckpoint? ExecutionCheckpoint { get; set; }

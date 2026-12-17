@@ -73,14 +73,15 @@ internal sealed class HarnessEvidenceArchiveService(
             .ThenBy(static audit => audit.HarnessAuditOrdinal)
             .Select(SanitizeAudit)
             .ToArray();
+        var sanitationGaps = new HashSet<string>(StringComparer.Ordinal);
         var trace = new HarnessEvidenceTrace
         {
             Turns = turns.Where(turn => ids.Contains(turn.TurnId)).ToArray(),
-            History = history.Select(item => item with { Turn = SanitizeHistory(item.Turn) }).ToArray(),
+            History = history.Select(item => item with { Turn = SanitizeHistory(item.Turn, sanitationGaps) }).ToArray(),
             Usage = usage,
             ToolAudits = audits
         };
-        var gaps = await FindGapsAsync(rootId, trace, ct);
+        var gaps = (await FindGapsAsync(rootId, trace, ct)).Concat(sanitationGaps).Order(StringComparer.Ordinal).ToArray();
         var outcome = new HarnessEvidenceOutcome
         {
             Kind = root?.Evidence?.CancellationObserved == true ? HarnessEvidenceOutcomeKinds.Cancellation : HarnessEvidenceOutcomeKinds.Unknown,
@@ -133,8 +134,10 @@ internal sealed class HarnessEvidenceArchiveService(
             {
                 gaps.Add("exchange_boundary_missing:" + id);
             }
-            if (turn.ResumeCheckpointId is not null)
+            if (turn.ResumeCheckpointId is not null || turn.ResumedFromMetaCheckpoint)
                 gaps.Add("prior_checkpoint_exchange_required:" + id);
+            if (expected.HasUnauditedSkillExecution)
+                gaps.Add("skill_execution_not_audited:" + id);
 
             var ownedUsage = trace.Usage.Where(item => item.HarnessTurnId == id).ToArray();
             if (ownedUsage.Length != expected.Usage ||
@@ -239,14 +242,28 @@ internal sealed class HarnessEvidenceArchiveService(
     private string Clean(string value) => TrajectorySanitizer.Redact(value, redaction);
     private string? CleanOptional(string? value) => value is null ? null : Clean(value);
 
-    private ChatTurn SanitizeHistory(ChatTurn turn) => turn with
+    private string SanitizePayload(string value, string? turnId, HashSet<string> sanitationGaps)
+    {
+        try
+        {
+            return TrajectorySanitizer.RedactPayload(value, redaction);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+        {
+            // Do not persist unsanitized payloads or mark the resulting trace complete.
+            sanitationGaps.Add("tool_payload_redaction_failed:" + turnId);
+            return "[REDACTED: payload unavailable]";
+        }
+    }
+
+    private ChatTurn SanitizeHistory(ChatTurn turn, HashSet<string> sanitationGaps) => turn with
     {
         Role = Clean(turn.Role),
         Content = Clean(turn.Content),
         ToolCalls = turn.ToolCalls?.Select(call => call with
         {
-            Arguments = TrajectorySanitizer.RedactPayload(call.Arguments, redaction),
-            Result = call.Result is null ? null : TrajectorySanitizer.RedactPayload(call.Result, redaction),
+            Arguments = SanitizePayload(call.Arguments, turn.HarnessTurnId, sanitationGaps),
+            Result = call.Result is null ? null : SanitizePayload(call.Result, turn.HarnessTurnId, sanitationGaps),
             ToolName = Clean(call.ToolName),
             CallId = CleanOptional(call.CallId),
             FailureCode = CleanOptional(call.FailureCode),
@@ -278,6 +295,7 @@ internal sealed class HarnessEvidenceArchiveService(
         DurationMs = audit.DurationMs,
         Failed = audit.Failed,
         TimedOut = audit.TimedOut,
+        ReportedOutcome = CleanOptional(audit.ReportedOutcome),
         ArgumentsBytes = audit.ArgumentsBytes,
         ResultBytes = audit.ResultBytes,
         GovernanceAction = CleanOptional(audit.GovernanceAction),

@@ -175,7 +175,7 @@ public static class HarnessCandidateValidator
     internal static bool ContainsResourceReference(string markdown)
     {
         var normalized = markdown.Replace('\\', '/');
-        return normalized.Contains("../", StringComparison.Ordinal) ||
+        if (normalized.Contains("../", StringComparison.Ordinal) ||
             normalized.Contains("{baseDir}", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("references/", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("scripts/", StringComparison.OrdinalIgnoreCase) ||
@@ -183,11 +183,25 @@ public static class HarnessCandidateValidator
             normalized.Contains("][", StringComparison.Ordinal) ||
             normalized.Contains("]:", StringComparison.Ordinal) ||
             normalized.Contains("<a ", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase);
+            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<script", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("://", StringComparison.Ordinal))
+            return true;
+
+        return normalized.Split([' ', '\r', '\n', '\t', '"', '\'', '(', ')', '[', ']', '<', '>', '='],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Any(static item =>
+            {
+                var token = item.AsSpan().Trim('`');
+                // A single word such as `/help` is a command; a path has another separator or an extension.
+                return token.Length > 1 && token[0] == '/' && token[1..].TrimEnd(".,;:!?").ContainsAny('/', '.') ||
+                    token.StartsWith("./", StringComparison.Ordinal) ||
+                    token.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
+                    token.Length > 3 && char.IsAsciiLetter(token[0]) && token[1] == ':' && token[2] == '/';
+            });
     }
 
-    private static string NormalizeMarkdown(string value) =>
-        value.Replace("\r\n", "\n", StringComparison.Ordinal);
+    private static string NormalizeMarkdown(string value) => value.ReplaceLineEndings("\n");
 
     private static string Digest(string domain, string json) =>
         Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(domain + "\n" + HarnessCanonicalJson.Canonicalize(json))));
