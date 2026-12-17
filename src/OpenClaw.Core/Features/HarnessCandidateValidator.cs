@@ -175,7 +175,7 @@ public static class HarnessCandidateValidator
     internal static bool ContainsResourceReference(string markdown)
     {
         var normalized = markdown.Replace('\\', '/');
-        return normalized.Contains("../", StringComparison.Ordinal) ||
+        if (normalized.Contains("../", StringComparison.Ordinal) ||
             normalized.Contains("{baseDir}", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("references/", StringComparison.OrdinalIgnoreCase) ||
             normalized.Contains("scripts/", StringComparison.OrdinalIgnoreCase) ||
@@ -183,7 +183,21 @@ public static class HarnessCandidateValidator
             normalized.Contains("][", StringComparison.Ordinal) ||
             normalized.Contains("]:", StringComparison.Ordinal) ||
             normalized.Contains("<a ", StringComparison.OrdinalIgnoreCase) ||
-            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase);
+            normalized.Contains("<img", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("<script", StringComparison.OrdinalIgnoreCase) ||
+            normalized.Contains("://", StringComparison.Ordinal))
+            return true;
+
+        return normalized.Split([' ', '\r', '\n', '\t', '"', '\'', '(', ')', '[', ']', '<', '>', '='],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Any(static item =>
+            {
+                var token = item.AsSpan().Trim('`');
+                return token.Length > 1 && token[0] == '/' ||
+                    token.StartsWith("./", StringComparison.Ordinal) ||
+                    token.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
+                    token.Length > 3 && char.IsAsciiLetter(token[0]) && token[1] == ':' && token[2] == '/';
+            });
     }
 
     private static string NormalizeMarkdown(string value) => value.ReplaceLineEndings("\n");
