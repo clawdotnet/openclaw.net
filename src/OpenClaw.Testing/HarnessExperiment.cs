@@ -34,6 +34,8 @@ public sealed record HarnessNote(string Key, string Content);
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,
     DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
 [JsonSerializable(typeof(HarnessBaseline))]
+[JsonSerializable(typeof(RetentionReport))]
+[JsonSerializable(typeof(HarnessEvaluationBudget))]
 [JsonSerializable(typeof(HarnessEvaluationSpec))]
 [JsonSerializable(typeof(HarnessEvaluationModel))]
 [JsonSerializable(typeof(string[]))]

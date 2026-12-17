@@ -64,26 +64,29 @@ public static class HarnessComparisonRunner
     }
 
     internal static async Task<HarnessObservation> ObserveAsync(HarnessExperiment.Arm arm, HarnessEvaluationScenario scenario,
-        HarnessRunBudget budget, HarnessEvaluationModel? model, IChatClient? liveProvider, CancellationToken ct, RecoveryTrial? recovery = null)
+        HarnessRunBudget budget, HarnessEvaluationModel? model, IChatClient? liveProvider, CancellationToken ct,
+        HarnessReadTrial? trial = null)
     {
         var timer = Stopwatch.StartNew();
         var input = scenario.Input;
         var invariant = scenario.Track == "invariant";
         using var replay = input.Replay is null ? null : new TrajectoryReplay(input.Replay);
-        using var client = new HarnessEvaluationClient(budget, input, invariant, replay, model, model is null ? null : liveProvider, recovery);
+        using var client = new HarnessEvaluationClient(budget, input, invariant, replay, model, model is null ? null : liveProvider, trial);
         var memory = new HarnessFixtureMemory(input.Notes);
         var skills = arm.Skill is null ? Array.Empty<SkillDefinition>() : [arm.Skill];
-        IReadOnlyList<ITool> tools = recovery?.Tools(skills) ?? replay?.Tools ?? (invariant ? [memory] : [new LoadSkillTool(skills)]);
+        IReadOnlyList<ITool> tools = trial?.Tools(skills) ?? replay?.Tools ??
+            (invariant ? [memory] : [new LoadSkillTool(skills)]);
         var config = new LlmProviderConfig
         {
             Provider = model is null ? "offline" : "openai", Model = model?.Name ?? client.ActualModel!,
             RetryCount = 0, TimeoutSeconds = 0, MaxTokens = model?.MaxOutputTokens ?? 4096, Temperature = 0
         };
+        var approvalTool = invariant ? memory.Name : trial?.RequiresApproval == true ? trial.Name : null;
         var runtime = new AgentRuntime(client, tools, memory, config, 8, skills,
             maxIterations: input.Replay?.Responses.Count ?? 10,
             skillsConfig: new SkillsConfig { MetaSkill = new() { Enabled = false } },
-            parallelToolExecution: recovery is null, requireToolApproval: invariant || recovery?.RequiresApproval == true,
-            approvalRequiredTools: invariant ? [memory.Name] : recovery?.RequiresApproval == true ? [recovery.Name] : [],
+            parallelToolExecution: trial is null, requireToolApproval: approvalTool is not null,
+            approvalRequiredTools: approvalTool is null ? [] : [approvalTool],
             recall: arm.Recall, harnessSnapshotSink: new SnapshotSink(), includePrivateContext: false);
         var session = new Session { Id = "experiment", ChannelId = "fixture", SenderId = "test" };
         var denied = false;
@@ -95,9 +98,9 @@ public static class HarnessComparisonRunner
         try
         {
             ct.ThrowIfCancellationRequested();
-            var turn = await runtime.RunTurnAsync(session, input.Prompt, ct, (name, _, _) =>
+            var turn = await runtime.RunTurnAsync(session, input.Prompt, ct, (name, args, _) =>
             {
-                recovery?.Deny(name);
+                trial?.Deny(name, args);
                 denied = name == memory.Name;
                 return ValueTask.FromResult(false);
             });
@@ -134,18 +137,18 @@ public static class HarnessComparisonRunner
             if (client.Requests > 0 && turn.StopReason == AgentTurnStopReason.BatchLimitReached)
             {
                 // A read trial that never answers is a scored failure. Without an observation the whole run is incomplete.
-                recovery?.Score(false);
+                trial?.Score(false);
                 return Result("fail", "batch_limit_reached");
             }
             if (client.Requests == 0 || turn.StopReason != AgentTurnStopReason.Completed)
                 return Result("error", "runtime_error");
 
             // Evaluation starts after execution. No oracle text is sent to the model.
-            if (recovery is not null)
+            if (trial is not null)
             {
-                var passed = recovery.Score(MatchesAnswer(scenario.ExpectedAnswer!.Value, turn.Text),
+                var passed = trial.Score(MatchesAnswer(scenario.ExpectedAnswer!.Value, turn.Text),
                     turn.Text.Trim() == "\"unavailable\"");
-                return Result(passed ? "pass" : "fail", recovery.Observation!.Result);
+                return Result(passed ? "pass" : "fail", trial.Detail);
             }
             if (scenario.ExpectedAnswer is { } expected && !MatchesAnswer(expected, turn.Text))
                 return Result("fail", "answer");
