@@ -173,9 +173,10 @@ internal static partial class RuntimeInitializationExtensions
 
         var agentLogger = loggerFactory.CreateLogger("AgentRuntime");
         var orchestratorId = RuntimeOrchestrator.Normalize(config.Runtime.Orchestrator);
+        var deployment = app.Services.GetService<HarnessDeploymentService>();
         var agentRuntime = CreateAgentRuntime(
             app.Services,
-            config,
+            deployment?.RuntimeConfig ?? config,
             startup.RuntimeState,
             chatClient,
             tools,
@@ -194,15 +195,12 @@ internal static partial class RuntimeInitializationExtensions
             services.ToolSandbox,
             interceptors);
         runtimeForLoadSkill = agentRuntime;
-        if (agentRuntime is AgentRuntime concreteRuntime)
-        {
-            services.CommandProcessor.SetCompactCallback(async (session, ct) =>
-            {
-                await concreteRuntime.CompactHistoryAsync(session, ct);
-                return session.History.Count;
-            });
-        }
-
+        var mcpWatcher = StartMcpWorkspaceWatcher(app, services, startup, agentRuntime);
+        // Workspace MCP tools are part of the approved base identity, so load them before checking it.
+        if (deployment?.HasOpenVersion() == true)
+            await mcpWatcher.InitialLoad.WaitAsync(app.Lifetime.ApplicationStopping);
+        skills = await FinishAgentInitializationAsync(services, deployment, agentRuntime, skills, artifactRuntime,
+            app.Lifetime.ApplicationStopping);
         WireLoopCommandCallback(app, services);
 
         var middlewarePipeline = CreateMiddlewarePipeline(config, loggerFactory, services.ContractGovernance, services.SessionManager);
@@ -214,7 +212,6 @@ internal static partial class RuntimeInitializationExtensions
             app.Services.GetRequiredService<ILogger<SkillWatcherService>>(),
             skills => artifactRuntime.ReplaceSkills(skills));
         skillWatcher.Start(app.Lifetime.ApplicationStopping);
-        var mcpWatcher = StartMcpWorkspaceWatcher(app, services, startup, agentRuntime);
         var capabilitySources = app.Services.GetServices<OpenClaw.Core.Skills.Meta.ICapabilityChangeSource>().ToArray();
         foreach (var source in capabilitySources)
             await source.StartAsync(app.Lifetime.ApplicationStopping);

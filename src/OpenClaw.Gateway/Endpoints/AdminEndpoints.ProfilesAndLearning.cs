@@ -357,6 +357,58 @@ internal static partial class AdminEndpoints
             return Results.BadRequest(new MutationResponse { Success = false, Error = "Invalid or untrusted harness comparison." });
         });
 
+        async Task<IResult> DeployAsync(HttpContext ctx, string id, EndpointHelpers.OperatorAuthorizationResult auth,
+            bool rollback, string? reason = null)
+        {
+            var action = rollback ? "harness_rollback" : "harness_apply";
+            void AuditRejection(string summary) =>
+                RecordOperatorAudit(ctx, operations, auth, action, id, summary, success: false, before: null, after: null);
+
+            if (!startup.Config.Learning.HarnessApplyEnabled)
+                return Results.BadRequest(new MutationResponse { Success = false, Error = "Harness application is disabled." });
+
+            try
+            {
+                HarnessApplyRequest? approval = null;
+                if (!rollback)
+                {
+                    var body = await ReadJsonBodyAsync(ctx, HarnessComparisonJson.HarnessApplyRequest, 4096);
+                    if (body.Failure is not null)
+                        return body.Failure;
+                    if (body.Value is null)
+                        return Results.BadRequest(new MutationResponse { Success = false, Error = "Deployment binding required." });
+                    approval = body.Value;
+                }
+                var deployment = ctx.RequestServices.GetRequiredService<HarnessDeploymentService>();
+                var proposal = await deployment.ChangeAsync(id, approval, rollback, runtime.AgentRuntime,
+                    EndpointHelpers.GetOperatorActorId(ctx, auth), ctx.RequestAborted, reason);
+                RecordOperatorAudit(ctx, operations, auth, action, id,
+                    proposal.HarnessApplication!.State, success: true, before: null, after: null);
+                return Results.Json(proposal, CoreJsonContext.Default.LearningProposal);
+            }
+            catch (HarnessDeploymentConflictException ex)
+            {
+                AuditRejection("Rejected because the deployment state or binding conflicts.");
+                return Results.Conflict(new MutationResponse { Success = false, Error = ex.Message });
+            }
+            catch (Exception ex) when (ex is JsonException or CryptographicException or ArgumentException or FormatException)
+            {
+                AuditRejection("Rejected invalid deployment binding or evidence.");
+                return Results.BadRequest(new MutationResponse { Success = false, Error = "Invalid deployment binding or evidence." });
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                AuditRejection("Deployment storage was busy or unavailable.");
+                return Results.Conflict(new MutationResponse { Success = false, Error = "Deployment storage is busy or unavailable." });
+            }
+        }
+
+        app.MapPost("/admin/learning/proposals/{id}/apply", async (HttpContext ctx, string id) =>
+        {
+            var auth = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: true, endpointScope: "admin.learning.mutate");
+            return auth.Failure ?? await DeployAsync(ctx, id, auth.Authorization!, rollback: false);
+        });
+
         app.MapPost("/admin/learning/proposals/{id}/approve", async (HttpContext ctx, string id) =>
         {
             var authResult = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: true, endpointScope: "admin.learning.mutate");
@@ -477,6 +529,9 @@ internal static partial class AdminEndpoints
             if (before?.Proposal is null)
                 return Results.NotFound(new MutationResponse { Success = false, Error = "Proposal not found." });
 
+            if (before.Proposal.Kind == LearningProposalKind.HarnessChange)
+                return await DeployAsync(ctx, id, auth, rollback: true, requestPayload.Value?.Reason);
+
             if (!before.CanRollback)
             {
                 return Results.BadRequest(new MutationResponse
@@ -486,7 +541,17 @@ internal static partial class AdminEndpoints
                 });
             }
 
-            var rolledBack = await learningService.RollbackAsync(id, requestPayload.Value?.Reason, runtime.AgentRuntime, ctx.RequestAborted);
+            LearningProposal? rolledBack;
+            try
+            {
+                rolledBack = await learningService.RollbackAsync(id, requestPayload.Value?.Reason, runtime.AgentRuntime, ctx.RequestAborted);
+            }
+            catch (HarnessDeploymentConflictException ex)
+            {
+                RecordOperatorAudit(ctx, operations, auth, "learning_rollback", id,
+                    "Rejected because a harness deployment uses this skill.", success: false, before: null, after: null);
+                return Results.Conflict(new MutationResponse { Success = false, Error = ex.Message });
+            }
             if (rolledBack is null)
                 return Results.NotFound(new MutationResponse { Success = false, Error = "Proposal not found." });
             if (!string.Equals(rolledBack.Status, LearningProposalStatus.RolledBack, StringComparison.OrdinalIgnoreCase) ||
