@@ -28,8 +28,6 @@ internal sealed class HarnessCandidateValidationService(
     };
     private static readonly BaselineSecretRedactor BaselineRedaction = new();
 
-    internal string? ConfiguredProvider => config.Llm.Provider;
-
     public async ValueTask<(HarnessCandidate? Candidate, HarnessCandidateValidationResult Result)> ValidateAsync(
         HarnessCandidateRequest request, IAgentRuntime runtime, CancellationToken ct)
     {
