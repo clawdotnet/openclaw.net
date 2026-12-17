@@ -7,6 +7,8 @@ public static class HarnessApplicationStates
 {
     public const string Staged = "restart_required";
     public const string Applied = "applied";
+    /// <summary>Previously applied, but the last startup could not verify it and ran the original harness.</summary>
+    public const string Blocked = "blocked";
     public const string Reverting = "rollback_restart_required";
     public const string Retired = "retired";
     public const string RolledBack = "rolled_back";

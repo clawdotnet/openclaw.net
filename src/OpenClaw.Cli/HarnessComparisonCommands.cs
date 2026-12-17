@@ -25,9 +25,10 @@ internal static class HarnessComparisonCommands
         {
             var recall = command.StartsWith("recall-", StringComparison.Ordinal);
             var parsed = CliArgs.Parse(args);
-            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key =>
-                key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
-                (recall ? key is not ("--slice" or "--worker") : key is not ("--mode" or "--output"))))
+            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key => command == "comparison-manifest"
+                ? key != "--spec"
+                : key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
+                    (recall ? key is not ("--slice" or "--worker") : key is not ("--mode" or "--output"))))
                 throw new InvalidDataException("Unknown or duplicate comparison option.");
             var json = HarnessExperimentJsonContext.Default;
             var spec = Read(parsed.GetOption("--spec"), json.HarnessEvaluationSpec);
@@ -48,6 +49,13 @@ internal static class HarnessComparisonCommands
             var mode = parsed.GetOption("--mode") ?? "simulated";
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
                 throw new InvalidDataException("A live model spec requires explicit --mode live and vice versa.");
+
+            var destination = parsed.GetOption("--output");
+            if (destination is not null && (File.Exists(destination) || Directory.Exists(destination) ||
+                !Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(destination)))))
+            {
+                throw new InvalidDataException("The output must be a new file in an existing directory.");
+            }
 
             using var signer = parsed.GetOption("--signing-key") is { } path ? ReadKey(path) : null;
             using var provider = spec.LiveModel is null ? null : OpenProvider(spec.LiveModel);
@@ -70,11 +78,20 @@ internal static class HarnessComparisonCommands
             }
 
             var payload = JsonSerializer.Serialize(HarnessComparison.Seal(report, signer), CoreJsonContext.Default.HarnessComparisonEnvelope);
-            if (parsed.GetOption("--output") is { } destination)
+            if (destination is not null)
             {
-                await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                await using var writer = new StreamWriter(stream);
-                await writer.WriteLineAsync(payload);
+                try
+                {
+                    await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    await using var writer = new StreamWriter(stream);
+                    await writer.WriteLineAsync(payload);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    error.WriteLine("Could not write the output file. The completed report follows on stdout.");
+                    output.WriteLine(payload);
+                    return 2;
+                }
             }
             else
                 output.WriteLine(payload);
@@ -110,7 +127,7 @@ internal static class HarnessComparisonCommands
         Console.CancelKeyPress += Cancel;
         try
         {
-            using var key = ReadKey(path);
+            using var key = ReadKey(path, requirePrivate: phase != "verify");
             if (phase == "authorize")
             {
                 var request = await RecallEvaluation.AuthorizeAsync(experiment, slice, distribution, key, stop.Token);
@@ -151,15 +168,22 @@ internal static class HarnessComparisonCommands
         return JsonSerializer.Deserialize(stream, type) ?? throw new InvalidDataException("Missing comparison input.");
     }
 
-    private static ECDsa ReadKey(string path)
+    private static ECDsa ReadKey(string path, bool requirePrivate = true)
     {
         var key = ECDsa.Create();
         try
         {
             key.ImportFromPem(File.ReadAllText(path));
-            if (key.KeySize != 256)
-                throw new InvalidDataException("Use an ECDSA P-256 private key.");
+            if (key.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
+                throw new InvalidDataException(requirePrivate ? "Use an ECDSA P-256 private key." : "Use an ECDSA P-256 key.");
+            if (requirePrivate)
+                _ = key.SignData(ReadOnlySpan<byte>.Empty, HashAlgorithmName.SHA256);
             return key;
+        }
+        catch (CryptographicException ex)
+        {
+            key.Dispose();
+            throw new InvalidDataException(requirePrivate ? "Use an ECDSA P-256 private key." : "Use an ECDSA P-256 key.", ex);
         }
         catch
         {

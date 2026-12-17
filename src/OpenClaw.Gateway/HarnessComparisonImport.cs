@@ -8,7 +8,28 @@ namespace OpenClaw.Gateway;
 
 internal static class HarnessComparisonImport
 {
+    private const string SignedReportTitle = "Signed evaluation report";
     private static readonly SemaphoreSlim ImportLock = new(1, 1);
+
+    internal static IEnumerable<HarnessComparisonEnvelope> StoredReports(EvidenceBundle bundle)
+    {
+        foreach (var item in bundle.Items)
+        {
+            if (item is not { Kind: EvidenceItemKinds.TestResult, Title: SignedReportTitle, RedactedPayload: { } payload })
+                continue;
+            HarnessComparisonEnvelope? report;
+            try
+            {
+                report = JsonSerializer.Deserialize(payload, CoreJsonContext.Default.HarnessComparisonEnvelope);
+            }
+            catch (JsonException)
+            {
+                continue;
+            }
+            if (report is not null)
+                yield return report;
+        }
+    }
 
     internal static async Task<EvidenceBundle?> ImportAsync(string id, HarnessComparisonEnvelope envelope,
         LearningConfig config, LearningService learning, IAgentRuntime runtime, EvidenceBundleService evidence,
@@ -43,9 +64,8 @@ internal static class HarnessComparisonImport
             if (bundle is not null)
             {
                 // A caller-supplied evidence ID alone cannot authenticate a previous import.
-                if (bundle.LearningProposalId != id || bundle.Items is not [{ RedactedPayload: { } stored }] ||
-                    JsonSerializer.Deserialize(stored, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } previous ||
-                    previous.Digest != envelope.Digest || !HarnessComparison.Verify(previous, id, candidate, spec, verifier))
+                if (bundle.LearningProposalId != id || !StoredReports(bundle).Any(previous =>
+                    previous.Digest == envelope.Digest && HarnessComparison.Verify(previous, id, candidate, spec, verifier)))
                     return null;
             }
             else
@@ -56,7 +76,7 @@ internal static class HarnessComparisonImport
                     Title = "Harness comparison", Summary = summary, Tags = ["harness_comparison", report.Mode],
                     Items = [new EvidenceItem
                     {
-                        Kind = EvidenceItemKinds.TestResult, Title = "Signed evaluation report", Summary = summary,
+                        Kind = EvidenceItemKinds.TestResult, Title = SignedReportTitle, Summary = summary,
                         RedactedPayload = JsonSerializer.Serialize(envelope, CoreJsonContext.Default.HarnessComparisonEnvelope)
                     }]
                 }, ct);

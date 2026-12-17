@@ -96,7 +96,7 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
                 JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig))))
             throw new InvalidDataException("Unverified baseline snapshot or recall settings.");
 
-        var skill = Baseline.Skill is null ? null : Preview(Baseline.Skill);
+        var skill = Baseline.Skill is null ? null : Preview(Baseline.Skill, baseline: true);
         if (skill is not null && !Matches(snapshot, HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions))
             throw new InvalidDataException("Baseline skill does not match snapshot.");
 
@@ -141,11 +141,11 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
         snapshot.Inputs.Any(i => i.Kind == kind && i.Name == name && i.ContentLength == text.Length &&
             i.ContentSha256 == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))));
 
-    private static SkillDefinition Preview(HarnessCandidateSkill skill)
+    private static SkillDefinition Preview(HarnessCandidateSkill skill, bool baseline = false)
     {
         if (!ValidId(skill.Name) || skill.Markdown is not { Length: > 0 and <= 64000 } ||
             !HarnessCandidateValidator.HasTextOnlyFrontmatter(skill.Markdown.ReplaceLineEndings("\n")) ||
-            HarnessCandidateValidator.ContainsResourceReference(skill.Markdown) ||
+            !baseline && HarnessCandidateValidator.ContainsResourceReference(skill.Markdown) ||
             SkillLoader.PreviewTextManagedSkill(skill.Markdown, "fixture", new SkillsConfig(), NullLogger.Instance) is not { } preview ||
             preview.Name != skill.Name || string.IsNullOrWhiteSpace(preview.Instructions) || preview.Kind == SkillKind.Meta ||
             preview.DisableModelInvocation)

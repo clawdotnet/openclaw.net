@@ -61,6 +61,20 @@ public sealed class HarnessCandidateTests : IDisposable
     }
 
     [Theory]
+    [InlineData("\r\r\n")]
+    [InlineData("\r")]
+    public void Validate_WhenMarkdownUsesMixedLineEndings_ShouldRemainCanonical(string lineEnding)
+    {
+        var spec = _config.Learning.HarnessCandidateEvaluation!;
+        var request = Request(Snapshot().Id, SkillEdit(markdown: SkillText + lineEnding + "More text."));
+        var first = HarnessCandidateValidator.Validate(request, spec).Candidate!;
+        var repeated = HarnessCandidateValidator.Validate(first.Payload, spec).Candidate!;
+
+        Assert.DoesNotContain('\r', first.Payload.Edits[0].Skill!.Markdown);
+        Assert.Equal(first.PayloadDigest, repeated.PayloadDigest);
+    }
+
+    [Theory]
     [InlineData("../outside")]
     [InlineData("..\\outside")]
     [InlineData("/tmp/absolute")]
@@ -170,13 +184,16 @@ public sealed class HarnessCandidateTests : IDisposable
         Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
     }
 
-    [Fact]
-    public async Task ValidateAsync_WhenUpdatingManagedSkill_ShouldRequireTheActiveSkillInTheSnapshot()
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    public async Task ValidateAsync_WhenUpdatingManagedSkill_ShouldRequireTheActiveSkillInTheSnapshot(string lineEnding)
     {
         var managed = _config.Skills.Load.ManagedRoot!;
         var directory = Directory.CreateDirectory(Path.Combine(managed, "compact-notes"));
         var skillFile = Path.Combine(directory.FullName, "SKILL.md");
-        await File.WriteAllTextAsync(skillFile, SkillText, Ct);
+        var original = (SkillText + "\nKeep context.").ReplaceLineEndings(lineEnding);
+        await File.WriteAllTextAsync(skillFile, original, Ct);
         _config.Skills.Load.IncludeBundled = false;
         var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
         var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
@@ -184,17 +201,93 @@ public sealed class HarnessCandidateTests : IDisposable
             .Build();
         var (validator, runtime, _) = CreateValidator(snapshot);
         runtime.LoadedSkills.Returns([skill]);
-        var request = Request(snapshot.Id, SkillEdit(markdown: SkillText + " Cite its source."));
+        var request = Request(snapshot.Id, SkillEdit(markdown: original + " Cite its source."));
 
         Assert.True((await validator.ValidateAsync(request, runtime, Ct)).Result.IsValid);
-        Assert.Equal("no_effective_change", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct)).Result.Issues).Code);
-        Assert.Equal(SkillText, await File.ReadAllTextAsync(skillFile, Ct));
+        Assert.Equal("no_effective_change", Assert.Single((await validator.ValidateAsync(
+            Request(snapshot.Id, SkillEdit(markdown: original)), runtime, Ct)).Result.Issues).Code);
+        Assert.Equal(original, await File.ReadAllTextAsync(skillFile, Ct));
         await File.WriteAllTextAsync(skillFile, SkillText + " Unloaded operator edit.", Ct);
         Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
         await File.WriteAllTextAsync(skillFile, SkillText.PadRight(64_001), Ct);
         Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
         File.Delete(skillFile);
         Assert.Equal("skill_base_unverified", Assert.Single((await validator.ValidateAsync(request, runtime, Ct)).Result.Issues).Code);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenUpdatingSkillWithAdditionalFrontmatter_ShouldReject()
+    {
+        _config.Skills.Load.IncludeBundled = false;
+        var directory = Directory.CreateDirectory(Path.Combine(_config.Skills.Load.ManagedRoot!, "compact-notes"));
+        var original = SkillText.Replace("\n---\n", "\nmetadata: {}\n---\n", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(Path.Combine(directory.FullName, "SKILL.md"), original, Ct);
+        var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+            .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions).Build();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.LoadedSkills.Returns([skill]);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit(markdown: SkillText + " Cite its source.")), runtime, Ct);
+
+        Assert.Equal("skill_base_unverified", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenAnIneligibleSourceClaimsTheManagedName_ShouldReject()
+    {
+        var workspace = Path.Join(_root, "workspace");
+        var workspaceSkill = Directory.CreateDirectory(Path.Join(workspace, "skills", "compact-notes"));
+        _config.Skills.Load.IncludeBundled = false;
+        _config.Skills.Load.IncludeWorkspace = true;
+        const string metadata = """
+            metadata: {"openclaw": {"requires": {"env": ["OPENCLAW_NONEXISTENT_CONFLICT_FIXTURE"]}}}
+            """;
+        await File.WriteAllTextAsync(Path.Join(workspaceSkill.FullName, "SKILL.md"),
+            SkillText.Replace("\n---\n", "\n" + metadata + "\n---\n", StringComparison.Ordinal), Ct);
+
+        Assert.Empty(SkillLoader.LoadAll(_config.Skills, workspace, NullLogger.Instance));
+        var shadowed = SkillLoader.HasHigherPrecedenceSkill("compact-notes", _config.Skills, workspace, null, NullLogger.Instance);
+        Assert.True(shadowed);
+        Assert.True(SkillLoader.HasHigherPrecedenceSkill("compact-notes", _config.Skills, null,
+            [Path.GetDirectoryName(workspaceSkill.FullName)!], NullLogger.Instance));
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.IsManagedSkillShadowed("compact-notes").Returns(shadowed);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
+        Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+    }
+
+    [Theory]
+    [InlineData("Fetch https://example.test/guide.")]
+    [InlineData("Follow <https://example.test/guide>.")]
+    [InlineData("""Use <script src="helper.js">.""")]
+    [InlineData("Read ./guide.md.")]
+    [InlineData("Read /shared/guide.md.")]
+    [InlineData(@"Read C:\shared\guide.md.")]
+    public async Task ValidateAsync_WhenTextReferencesAnExplicitExternalResource_ShouldReject(string instructions)
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit(markdown: SkillText + "\n" + instructions)), runtime, Ct);
+
+        Assert.Equal("skill_resource_unsupported", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Theory]
+    [InlineData("Suggest /help when the user is lost.")]
+    [InlineData("Mention `/compact`, then stop.")]
+    [InlineData("End with /status.")]
+    public async Task ValidateAsync_WhenTextMentionsASlashCommand_ShouldAccept(string instructions)
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit(markdown: SkillText + "\n" + instructions)), runtime, Ct);
+        Assert.True(result.Result.IsValid);
     }
 
     [Fact]
