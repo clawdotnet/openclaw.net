@@ -205,6 +205,103 @@ public sealed class HarnessDeploymentTests : IDisposable
         Assert.Equal("rolled_back", cancelled.HarnessApplication!.State);
     }
 
+    [Theory]
+    [InlineData("spec")]
+    [InlineData("key")]
+    [InlineData("base")]
+    public async Task ActivateAsync_WhenAppliedVersionCannotBeVerified_ShouldRunOriginalAndAllowRecoveryOrRollback(string change)
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        await Deployment.ActivateAsync(Start(), Ct);
+        var spec = _config.Learning.HarnessCandidateEvaluation;
+        var key = _config.Learning.HarnessEvaluatorPublicKey;
+        if (change == "spec")
+            _config.Learning.HarnessCandidateEvaluation = null;
+        if (change == "key")
+            _config.Learning.HarnessEvaluatorPublicKey = "not base64";
+
+        var blocked = Start(approval: change != "base");
+        await Deployment.ActivateAsync(blocked, Ct);
+        Assert.Empty(blocked.LoadedSkills);
+        Assert.Equal("blocked", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+        Assert.True((await _learning.GetDetailAsync(id, Ct))!.CanRollback);
+
+        _config.Learning.HarnessCandidateEvaluation = spec;
+        _config.Learning.HarnessEvaluatorPublicKey = key;
+        var recovered = Start();
+        await Deployment.ActivateAsync(recovered, Ct);
+        Assert.Single(recovered.LoadedSkills);
+        Assert.Equal("applied", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+
+        _config.Learning.HarnessCandidateEvaluation = null;
+        blocked = Start();
+        await Deployment.ActivateAsync(blocked, Ct);
+        var result = (await Deployment.ChangeAsync(id, null, true, blocked, "operator", Ct, "key rotated")).HarnessApplication!;
+        Assert.Equal("rolled_back", result.State);
+        Assert.Equal(blocked.CurrentHarnessSnapshotId, result.RestoredSnapshotId);
+        Assert.Equal("key rotated", (await _ledger.GetAsync(result.RollbackLedgerId!, Ct))!.Metadata!.Properties["reason"]);
+        Assert.False(Deployment.HasOpenVersion());
+    }
+
+    [Fact]
+    public async Task LoadAll_WhenWorkspaceSkillTakesDeployedName_ShouldRefuseReloadButAllowListing()
+    {
+        var workspace = Directory.CreateDirectory(Path.Join(_root, "workspace", "skills", "concise")).FullName;
+        await File.WriteAllTextAsync(Path.Join(workspace, "SKILL.md"), Markdown, Ct);
+        _config.Skills.DeployedSkill = SkillLoader.PreviewTextManagedSkill(Markdown,
+            Path.Join(_root, "managed", "concise"), _config.Skills, NullLogger.Instance);
+        var path = Path.Join(_root, "workspace");
+
+        Assert.Throws<InvalidOperationException>(() => SkillLoader.LoadAll(_config.Skills, path, NullLogger.Instance));
+        var listed = SkillLoader.LoadAll(_config.Skills, path, NullLogger.Instance, null, allowDeployedConflict: true);
+        Assert.Equal(SkillSource.Workspace, Assert.Single(listed).Source);
+    }
+
+    [Fact]
+    public async Task CreateHarnessChangeProposalAsync_WhenApprovedDuplicateCannotBeApplied_ShouldCreateANewProposal()
+    {
+        var runtime = Start();
+        var (id, binding) = await PrepareAsync(runtime);
+        await _learning.ApproveAsync(id, runtime, Ct);
+        Assert.Equal(id, (await _learning.CreateHarnessChangeProposalAsync(Request(runtime, Skill), Ct, runtime)).Id);
+        await Deployment.ChangeAsync(id, binding, false, runtime, "operator", Ct);
+        Assert.Equal(id, (await _learning.CreateHarnessChangeProposalAsync(Request(runtime, Skill), Ct, runtime)).Id);
+        await Deployment.ChangeAsync(id, null, true, runtime, "operator", Ct);
+
+        var second = await _learning.CreateHarnessChangeProposalAsync(Request(runtime, Skill), Ct, runtime);
+        Assert.NotEqual(id, second.Id);
+        await _store.SaveProposalAsync(new LearningProposal
+        {
+            Id = second.Id, Kind = second.Kind, Status = LearningProposalStatus.Approved, ActorId = second.ActorId,
+            ProposalFingerprint = second.ProposalFingerprint, HarnessEvolution = second.HarnessEvolution,
+            ReviewedAtUtc = DateTimeOffset.UtcNow.AddDays(-2), UpdatedAtUtc = DateTimeOffset.UtcNow.AddDays(-2)
+        }, Ct);
+        var third = await _learning.CreateHarnessChangeProposalAsync(Request(runtime, Skill), Ct, runtime);
+        Assert.DoesNotContain(third.Id, new[] { id, second.Id });
+    }
+
+    [Fact]
+    public async Task InitialLoad_WhenWorkspaceServersFailOrAreDisabled_ShouldStillComplete()
+    {
+        foreach (var enabled in new[] { true, false })
+        {
+            var runtime = Substitute.For<IAgentRuntime>();
+            runtime.ApplyMcpToolChangesAsync(default!, default!, default).ReturnsForAnyArgs(_ => throw new IOException());
+            await using var registry = new OpenClaw.Agent.Plugins.McpServerToolRegistry(
+                new OpenClaw.Core.Plugins.McpPluginsConfig(), NullLogger<OpenClaw.Agent.Plugins.McpServerToolRegistry>.Instance);
+            await using var watcher = new McpWorkspaceWatcherService(registry, runtime, null,
+                NullLogger<McpWorkspaceWatcherService>.Instance,
+                new OpenClaw.Gateway.Mcp.McpConfigStore(_root, NullLogger<OpenClaw.Gateway.Mcp.McpConfigStore>.Instance),
+                new OpenClaw.Agent.Tools.CapabilityBindingCache(), enabled);
+            Assert.False(watcher.InitialLoad.IsCompleted);
+            watcher.Start(Ct);
+            await watcher.InitialLoad.WaitAsync(TimeSpan.FromSeconds(10), Ct);
+        }
+    }
+
     [Fact]
     public void LoadAll_WhenManagedRootContainsParentSegment_ShouldUseCanonicalLocation()
     {
@@ -265,6 +362,10 @@ public sealed class HarnessDeploymentTests : IDisposable
         await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Deployment.ChangeAsync(id, null, true, active, "operator", Ct));
         Assert.EndsWith(" operator change", await File.ReadAllTextAsync(skill, Ct));
         await File.WriteAllTextAsync(skill, original, Ct);
+        var dependent = await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() =>
+            _learning.RollbackAsync(owner.Id, "not needed", active, Ct).AsTask());
+        Assert.Contains(id, dependent.Message);
+        Assert.True(File.Exists(skill));
         await Deployment.ChangeAsync(id, null, true, active, "operator", Ct);
         var restored = Start();
         await Deployment.ActivateAsync(restored, Ct);

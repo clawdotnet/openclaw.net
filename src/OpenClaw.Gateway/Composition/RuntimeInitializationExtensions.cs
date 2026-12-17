@@ -195,6 +195,10 @@ internal static partial class RuntimeInitializationExtensions
             services.ToolSandbox,
             interceptors);
         runtimeForLoadSkill = agentRuntime;
+        var mcpWatcher = StartMcpWorkspaceWatcher(app, services, startup, agentRuntime);
+        // Workspace MCP tools are part of the approved base identity, so load them before checking it.
+        if (deployment?.HasOpenVersion() == true)
+            await mcpWatcher.InitialLoad.WaitAsync(app.Lifetime.ApplicationStopping);
         skills = await FinishAgentInitializationAsync(services, deployment, agentRuntime, skills, artifactRuntime,
             app.Lifetime.ApplicationStopping);
         WireLoopCommandCallback(app, services);
@@ -208,7 +212,6 @@ internal static partial class RuntimeInitializationExtensions
             app.Services.GetRequiredService<ILogger<SkillWatcherService>>(),
             skills => artifactRuntime.ReplaceSkills(skills));
         skillWatcher.Start(app.Lifetime.ApplicationStopping);
-        var mcpWatcher = StartMcpWorkspaceWatcher(app, services, startup, agentRuntime);
         var capabilitySources = app.Services.GetServices<OpenClaw.Core.Skills.Meta.ICapabilityChangeSource>().ToArray();
         foreach (var source in capabilitySources)
             await source.StartAsync(app.Lifetime.ApplicationStopping);

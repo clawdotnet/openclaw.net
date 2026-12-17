@@ -19,7 +19,7 @@ internal sealed class HarnessDeploymentService(
 {
     private readonly HarnessDeploymentJournal _journal = new(config.Memory.StoragePath);
     private static readonly SemaphoreSlim Gate = new(1, 1);
-    private static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
+    internal static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
 
     internal GatewayConfig RuntimeConfig { get; } = config.Learning.HarnessApplyEnabled
         ? config.CopyForHarnessDeployment() : config;
@@ -28,7 +28,7 @@ internal sealed class HarnessDeploymentService(
         { Enabled: true, HarnessEvolutionEnabled: true, HarnessIdentityEnabled: true, HarnessApplyEnabled: true };
 
     internal async Task<LearningProposal> ChangeAsync(string id, HarnessApplyRequest? approval, bool rollback,
-        IAgentRuntime runtime, string? actor, CancellationToken ct)
+        IAgentRuntime runtime, string? actor, CancellationToken ct, string? reason = null)
     {
         if (!Enabled)
             throw new HarnessDeploymentConflictException("Harness deployment is disabled.");
@@ -43,7 +43,7 @@ internal sealed class HarnessDeploymentService(
             {
                 if (!rollback && (current.Application.Approval != approval || current.Application.State is Reverting or RolledBack))
                     throw new HarnessDeploymentConflictException("A different deployment decision already exists.");
-                if (rollback && current.Application.State is Applied or Staged)
+                if (rollback && current.Application.State is Applied or Staged or Blocked)
                 {
                     if (current.Application.State == Applied)
                     {
@@ -52,11 +52,12 @@ internal sealed class HarnessDeploymentService(
                         if (await ReadSourceAsync(edit, ct) != current.Before)
                             throw new HarnessDeploymentConflictException("The underlying artifact changed. Resolve the conflict before rollback.");
                     }
-                    var ledgerId = await RecordAsync(id, current.Application.Approval, actor, true, ct);
+                    var ledgerId = await RecordAsync(id, current.Application.Approval, actor, true, ct, reason);
                     current = current with { Application = current.Application with
                     {
                         State = current.Application.State == Applied ? Reverting : RolledBack,
-                        RestoredSnapshotId = current.Application.State == Staged ? runtime.CurrentHarnessSnapshotId : null,
+                        // Staged and blocked versions never replaced the running harness.
+                        RestoredSnapshotId = current.Application.State == Applied ? null : runtime.CurrentHarnessSnapshotId,
                         RollbackLedgerId = ledgerId
                     }};
                     _journal.Commit(current);
@@ -87,7 +88,17 @@ internal sealed class HarnessDeploymentService(
         }
     }
 
-    // Executed before starting watchers or accepting turns. A failed reload aborts startup.
+    /// <summary>True while a version is staged, active or awaiting rollback at the next startup.</summary>
+    internal bool HasOpenVersion()
+    {
+        if (!_journal.Exists)
+            return false;
+        using var lease = _journal.Lock();
+        return _journal.Read().Any(v => v.Application.State != RolledBack);
+    }
+
+    // Executed before accepting turns. A failed check keeps the original harness running.
+    // A failed reload aborts startup because the runtime may be partly changed.
     internal async Task ActivateAsync(IAgentRuntime runtime, CancellationToken ct)
     {
         if (!_journal.Exists)
@@ -112,9 +123,15 @@ internal sealed class HarnessDeploymentService(
         {
             proposal = await ApprovedAsync(version.ProposalId, ct);
             edit = BoundEdit(proposal, receipt.Approval);
-            if (receipt.State != Reverting)
+            if (receipt.State == Reverting)
             {
-                if (receipt.State is not (Staged or Applied))
+                await CheckSourceAsync(edit, version, ct);
+                await CheckDecisionAsync(proposal.Id, receipt.RollbackLedgerId, receipt.Approval, true, ct);
+                CheckRestored(edit, version, runtime);
+            }
+            else
+            {
+                if (receipt.State is not (Staged or Applied or Blocked))
                     throw new HarnessDeploymentConflictException("Invalid deployment state.");
                 if (receipt.State == Staged)
                     CheckReviewAge(proposal);
@@ -123,10 +140,19 @@ internal sealed class HarnessDeploymentService(
                 await CheckSourceAsync(edit, version, ct);
             }
         }
-        catch (HarnessDeploymentConflictException ex) when (receipt.State == Staged)
+        catch (HarnessDeploymentConflictException ex)
         {
-            // No mutation has started. Keep the original runtime available for cancellation.
-            logger?.LogWarning("Harness application blocked for {ProposalId}: {Reason}", version.ProposalId, ex.Message);
+            // No mutation has started. Keep the original runtime available for cancellation or rollback.
+            if (receipt.State == Staged)
+                logger?.LogWarning("Harness application blocked for {ProposalId}: {Reason}", version.ProposalId, ex.Message);
+            else
+                logger?.LogError("Harness version {ProposalId} could not be verified in state {State}. Running the original harness: {Reason}",
+                    version.ProposalId, receipt.State, ex.Message);
+            if (receipt.State == Applied)
+            {
+                receipt = receipt with { State = Blocked };
+                _journal.Commit(version with { Application = receipt });
+            }
             if (proposal is not null)
                 await learning.SaveApplicationAsync(proposal, receipt, ct);
             return;
@@ -134,9 +160,6 @@ internal sealed class HarnessDeploymentService(
 
         if (receipt.State == Reverting)
         {
-            await CheckSourceAsync(edit, version, ct);
-            await CheckDecisionAsync(proposal.Id, receipt.RollbackLedgerId, receipt.Approval, true, ct);
-            CheckRestored(edit, version, runtime);
             receipt = receipt with { State = RolledBack, RestoredSnapshotId = runtime.CurrentHarnessSnapshotId };
         }
         else
@@ -234,12 +257,19 @@ internal sealed class HarnessDeploymentService(
             throw new HarnessDeploymentConflictException("An imported, signed, improved skill comparison is required.");
     }
 
-    private async Task<string> RecordAsync(string id, HarnessApplyRequest approval, string? actor, bool rollback, CancellationToken ct)
+    private async Task<string> RecordAsync(string id, HarnessApplyRequest approval, string? actor, bool rollback, CancellationToken ct, string? reason = null)
     {
         var action = rollback ? "harness_rollback" : "harness_apply";
         var decisionId = "gov_" + HarnessDeploymentJournal.Digest($"{action}\n{id}\n{approval.CandidateDigest}\n{approval.EvaluationDigest}");
         if (await ledger.GetAsync(decisionId, ct) is null)
         {
+            var fields = new Dictionary<string, string>
+            {
+                ["baseSnapshotId"] = approval.BaseSnapshotId, ["candidateDigest"] = approval.CandidateDigest,
+                ["evaluationDigest"] = approval.EvaluationDigest
+            };
+            if (!string.IsNullOrWhiteSpace(reason))
+                fields["reason"] = reason.Trim();
             await ledger.CreateAsync(new GovernanceLedgerEntry
             {
                 Id = decisionId, Source = GovernanceLedgerSources.LearningProposal, Decision = GovernanceDecisions.Approved,
@@ -248,11 +278,7 @@ internal sealed class HarnessDeploymentService(
                 Metadata = new GovernanceLedgerMetadata
                 {
                     CreatedBy = "admin.learning",
-                    Properties = new()
-                    {
-                        ["baseSnapshotId"] = approval.BaseSnapshotId, ["candidateDigest"] = approval.CandidateDigest,
-                        ["evaluationDigest"] = approval.EvaluationDigest
-                    }
+                    Properties = fields
                 }
             }, ct);
         }

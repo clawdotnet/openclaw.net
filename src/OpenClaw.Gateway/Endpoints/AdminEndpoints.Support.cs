@@ -1093,7 +1093,8 @@ internal static partial class AdminEndpoints
             startup.Config.Skills,
             workspacePath,
             NullLogger.Instance,
-            pluginSkillDirs);
+            pluginSkillDirs,
+            allowDeployedConflict: true);
 
         var byName = loaded.ToDictionary(static skill => skill.Name, StringComparer.OrdinalIgnoreCase);
 
