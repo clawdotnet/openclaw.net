@@ -689,7 +689,7 @@ public sealed class OpenClawToolExecutor
                 string.Equals(tool.Name, "meta_invoke", StringComparison.Ordinal) &&
                 TryGetMetaInvokeArguments(executionArgsJson, out var requestedSkill, out var requestedInput))
             {
-                using var parentAttribution = HarnessIdentityCapture.LinkChildWork(session, turnCtx.HarnessTurnId);
+                using var parentAttribution = HarnessIdentityCapture.LinkChildWork(session, turnCtx);
                 result = _contextualMetaInvokeExecutor is not null
                     ? await _contextualMetaInvokeExecutor(session, requestedSkill!, requestedInput, ct, callerCredentialContext)
                     : await _metaInvokeExecutor!(session, requestedSkill!, requestedInput, ct);
@@ -831,6 +831,7 @@ public sealed class OpenClawToolExecutor
             sw.Elapsed,
             resultBytes,
             ct);
+        var auditOrdinal = turnCtx.NextHarnessAuditOrdinal();
         _auditLog?.Record(new ToolAuditEntry
         {
             TimestampUtc = DateTimeOffset.UtcNow,
@@ -842,6 +843,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             DurationMs = sw.Elapsed.TotalMilliseconds,
             Failed = toolFailed,
             TimedOut = toolTimedOut,
@@ -883,6 +885,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             ToolName = toolName,
             Arguments = persistedArgsJson,
             Result = result,
@@ -1085,6 +1088,7 @@ public sealed class OpenClawToolExecutor
         string result,
         GovernanceDecision decision)
     {
+        var auditOrdinal = turnCtx.NextHarnessAuditOrdinal();
         _auditLog?.Record(new ToolAuditEntry
         {
             TimestampUtc = DateTimeOffset.UtcNow,
@@ -1096,6 +1100,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             DurationMs = 0,
             Failed = true,
             TimedOut = false,

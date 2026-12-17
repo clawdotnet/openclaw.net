@@ -157,6 +157,7 @@ internal static partial class AdminEndpoints
         MapCodebaseMapEndpoints(app, services);
         MapPlanExecuteVerifyEndpoints(app, services);
         MapEvidenceBundleEndpoints(app, services);
+        MapHarnessArchiveEndpoints(app, services);
         MapGovernanceLedgerEndpoints(app, services);
         MapRuntimeEndpoints(app, services);
         MapExternalCliEndpoints(app, services);

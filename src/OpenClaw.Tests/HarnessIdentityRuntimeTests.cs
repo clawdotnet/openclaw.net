@@ -127,7 +127,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     [Fact]
     public void Begin_WhenGenerationChangesAfterPlanLookup_ShouldRetainObservedSnapshotAndMarkMixed()
     {
-        var capture = new HarnessIdentityCapture(_sink, NullLogger.Instance);
+        var capture = new HarnessIdentityCapture(_sink, NullLogger.Instance, captureEvidence: false);
         var session = NewSession();
         var first = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "1").Build();
         var later = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "2").Build();
@@ -136,7 +136,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Null(session.HarnessTurnAttributions);
 
         capture.Update(static () => { }, () => later);
-        using (capture.Begin(session, "meta", observedGeneration: observed)) { }
+        using (capture.Begin(session, "meta", Ct, observedGeneration: observed)) { }
 
         var attribution = Assert.Single(session.HarnessTurnAttributions!);
         Assert.Equal(first.Id, attribution.HarnessSnapshotId);
@@ -410,6 +410,27 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenEvidenceCaptureEnabled_ShouldCountRetainedRecordsAndNumberUsage(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider { RequestTool = true }, maf, enabled: true, evidence: true);
+        var session = NewSession();
+
+        Assert.Equal("done", await runtime.RunAsync(session, "look it up", Ct));
+
+        var evidence = Assert.IsType<HarnessEvidenceCounts>(Assert.Single(session.HarnessTurnAttributions!).Evidence);
+        Assert.Equal(session.History.Count, evidence.History);
+        Assert.Equal(2, evidence.Usage);
+        Assert.Equal(1, evidence.ToolAudits);
+        Assert.False(evidence.CancellationObserved);
+        Assert.True(evidence.ModelTimeMs >= 0);
+        Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
+        Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
+    }
+
+    [Theory]
     [InlineData(false, false)]
     [InlineData(false, true)]
     [InlineData(true, false)]
@@ -441,7 +462,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
 
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
-        IReadOnlyList<SkillDefinition>? initialSkills = null, LlmProviderConfig? llm = null,
+        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, LlmProviderConfig? llm = null,
         Func<Session, bool>? isContractBudgetSpent = null, long sessionTokenBudget = 0)
     {
         var client = Substitute.For<IChatClient>();
@@ -450,7 +471,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         {
             SessionTokenBudget = sessionTokenBudget,
             Llm = llm ?? new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
-            Learning = new LearningConfig { HarnessIdentityEnabled = enabled },
+            Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
             {
                 StoragePath = _storage, EnableCompaction = compact, CompactionThreshold = 4, CompactionKeepRecent = 2
@@ -467,7 +488,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             return new AgentRuntime(client, tools, memory, config.Llm, maxHistoryTurns: 20, providerUsage: _usage,
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
-                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2,
+                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config,
                 isContractTokenBudgetExceeded: isContractBudgetSpent, sessionTokenBudget: sessionTokenBudget,
                 goalService: services.GetService<IGoalService>());
         }
