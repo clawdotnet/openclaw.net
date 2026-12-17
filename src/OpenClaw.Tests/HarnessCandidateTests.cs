@@ -278,6 +278,18 @@ public sealed class HarnessCandidateTests : IDisposable
         Assert.Equal("skill_resource_unsupported", Assert.Single(result.Result.Issues).Code);
     }
 
+    [Theory]
+    [InlineData("Suggest /help when the user is lost.")]
+    [InlineData("Mention `/compact`, then stop.")]
+    [InlineData("End with /status.")]
+    public async Task ValidateAsync_WhenTextMentionsASlashCommand_ShouldAccept(string instructions)
+    {
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit(markdown: SkillText + "\n" + instructions)), runtime, Ct);
+        Assert.True(result.Result.IsValid);
+    }
+
     [Fact]
     public async Task ValidateAsync_WhenSkillHasResourcesOrProtectedName_ShouldReject()
     {

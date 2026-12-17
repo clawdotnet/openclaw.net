@@ -300,7 +300,8 @@ internal sealed class HarnessCandidateValidationService(
             .Any(static item =>
             {
                 var token = item.AsSpan().Trim('`');
-                return token.Length > 1 && token[0] == '/' ||
+                // A single word such as `/help` is a command; a path has another separator or an extension.
+                return token.Length > 1 && token[0] == '/' && token[1..].TrimEnd(".,;:!?").ContainsAny('/', '.') ||
                     token.StartsWith("./", StringComparison.Ordinal) ||
                     token.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ||
                     token.Length > 3 && char.IsAsciiLetter(token[0]) && token[1] == ':' && token[2] == '/';
