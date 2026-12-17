@@ -80,7 +80,8 @@ public static class HarnessComparison
         }
         return (report.Completion != "complete" || remaining.Count == 0 && report.Scenarios.All(p =>
             p.Baseline.Outcome != "error" && p.Candidate.Outcome != "error")) &&
-            report.Verdict == Verdict(report.Scenarios, report.Completion);
+            report.Verdict == Verdict(report.Scenarios, report.Completion) &&
+            (report.Recovery is null || HarnessRecoveryGate.Valid(report, candidate));
     }
 
     private static bool ValidObservation(HarnessObservation? observation, string track)

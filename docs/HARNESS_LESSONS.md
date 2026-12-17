@@ -33,7 +33,19 @@ The rule looks for timeouts or failures of the same tool in at least two turns. 
 ## Review and withdraw
 
 1. Inspect the cue, guidance, applicability, version constraints, source flags and digests. Reject a misleading diagnosis. Repeated failures alone do not establish that the guidance helps.
-2. Pin `HarnessEvaluatorPublicKey` and [compare and import](HARNESS_COMPARISON.md) the exact candidate. Each supporting experiment must be signed, show an observed fresh fail-to-pass transition for the named scenario and have only passing or compatible candidate outcomes. Any contrary import blocks deployment. Simulated comparisons demonstrate fixture behavior only. Review the underlying scenario and results before approving.
+2. Pin `HarnessEvaluatorPublicKey` and [compare and import](HARNESS_COMPARISON.md) the exact candidate. Check the evidence class in the review queue before approving. A fixture result, including a live check that only loads a skill, cannot qualify a lesson for application.
 3. Follow [explicit deployment](HARNESS_EVOLUTION.md#explicit-deployment) for an unclaimed skill name with tool approval enabled. Approval alone changes no runtime behavior. Staging and startup check the evidence against the archived turns, candidate, evaluator and active ledger decisions.
 4. To withdraw, use normal rollback or POST `/admin/governance/ledger/{id}/revoke` for the apply decision or a supporting comparison decision. In the single Gateway process, revocation or expiry removes the skill on the next selection and refreshes the harness identity. This cannot undo guidance already sent to a model. On restart, a previously applied lesson that has lost eligibility is recorded as `retired` when the original base is verified. Otherwise it is recorded as `blocked` and can be rolled back. Neither state reactivates the lesson.
 5. A lesson expires at the earlier of the first source's seven-day limit or the earliest archive expiry. Reanalyze fresh observations, obtain new signed evidence and review again. A retired, rolled-back or lapsed lesson does not block its replacement. There is no automatic renewal.
+
+## What counts as evidence
+
+| Class | Meaning | Application |
+|---|---|---|
+| Fixture | Legacy comparisons, simulations and live tests without measured read recovery | Review only. A regressed or invalid result does not block deployment, so check the verdict before approving. |
+| Behavioral | Signed observation of a real model interacting with an isolated read fixture | Search only. A contrary result blocks deployment. |
+| Sealed | Signed recovery comparison with a matching frozen search digest and independent holdout acceptance | Eligible for separate operator application, subject to all deployment checks |
+
+Use the sealed envelope digest in the application request. The Gateway independently verifies the report at import, staging and startup. The named scenario must change from failure to success, with observed use of the lesson, a failed read followed by recovery, and no failing candidate rows. Only the native OpenAI lane with a matching pinned model ID and a `read_file` or `web_fetch` timeout or failure is eligible. Other combinations remain review-only. A lesson accepts at most 32 imported experiments. Support requires an accepted holdout with at least five distinct trigger wins and four control families. The evaluator is trusted to measure the interaction and protect the private corpus. Counts alone provide no population-level guarantee.
+
+Earlier reports remain readable. Previously staged lessons without qualifying evidence stay inactive on restart. Cancel them through rollback. Previously applied lessons that fail revalidation retire on restart after the original base is checked. Reanalyze fresh turns and review a new proposal for deployment. Ordinary manual skill comparisons and sealed note recall retain their existing rules.

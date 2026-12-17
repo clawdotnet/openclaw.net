@@ -348,6 +348,12 @@ internal static partial class AdminEndpoints
                     return Results.Json(bundle, CoreJsonContext.Default.EvidenceBundle);
                 }
             }
+            catch (HarnessDeploymentConflictException ex)
+            {
+                RecordOperatorAudit(ctx, operations, auth, "harness_comparison_import", id, ex.Message,
+                    success: false, before: null, after: null);
+                return Results.Conflict(new MutationResponse { Success = false, Error = ex.Message });
+            }
             catch (Exception ex) when (ex is JsonException or CryptographicException or FormatException or ArgumentException)
             {
                 // Do not echo evaluator key material or malformed report contents.

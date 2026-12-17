@@ -59,7 +59,15 @@ internal static class HarnessComparisonImport
             var bundleId = "evb_" + envelope.Digest;
             var ledgerId = "gov_" + envelope.Digest;
             var report = envelope.Report;
-            var summary = $"{report.Mode} comparison: {report.Verdict} ({report.Completion}).";
+            if (report.Recovery is not null && (proposal.HarnessEvolution.Lesson is not { } lesson ||
+                !await learning.MatchesLessonAsync(report, lesson, ct)))
+                return null;
+            // Imports cannot be removed, and deployment needs every one of them. Refuse before anything is saved.
+            if ((await learning.GetAsync(id, ct))?.HarnessEvolution?.Lesson?.Experiments is { } linked &&
+                linked.Length >= HarnessLessonService.MaxExperiments && !linked.Any(e => e.Digest == envelope.Digest))
+                throw new HarnessDeploymentConflictException(
+                    $"This lesson already has {HarnessLessonService.MaxExperiments} experiments, the most a deployable lesson can have.");
+            var summary = $"{HarnessRecoveryGate.Classify(report)} {report.Mode} comparison: {report.Verdict} ({report.Completion}).";
             var bundle = await evidence.GetAsync(bundleId, ct);
             if (bundle is not null)
             {
