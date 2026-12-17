@@ -31,6 +31,8 @@ The runtimes attach the opening definition ID and a runtime-generated turn ID to
 
 The session retains up to 128 terminal attribution records. `stable` means the observed definition stayed at one generation. `mixed` means the active generation changed before the turn closed, even when the definition returned to the same ID. `incomplete` means the turn opened without a definition ID. This status tracks changes to the captured inputs. Snapshot coverage is separately incomplete for the missing inputs listed below. Treat a mixed turn, a missing terminal record, or an unresolved manifest as ineligible for comparison.
 
+In both runtimes, a nonblank request that uses private context rebuilds the prompt if any loaded skill has projection contracts. This can reread workspace prompt files such as `AGENTS.md`. An edit to those files without a skill reload can change the prompt sent to the model while the cached definition and `stable` status remain unchanged. Without projection, the ordinary private-context prompt uses the cached workspace text.
+
 The authenticated `/admin/trajectory/export` endpoint includes recorded snapshot IDs when requested with `includeHarnessIdentity=true`. Anonymized exports omit them, and trajectory exports do not include turn IDs, invocation IDs, or terminal attribution statuses. Other authorized session, usage, and diagnostic views may expose the correlation IDs carried by their underlying records. A failed definition reload leaves subsequent attribution incomplete and logs a warning until the next successful capture; it does not reuse an ID for a potentially changed definition.
 
 ## Private storage
@@ -43,7 +45,7 @@ Use one store instance for writes to a dedicated application-owned directory. Ea
 
 | Input | Kind / name | Coverage | Notes |
 | --- | --- | --- | --- |
-| Assembled system prompt | `system_prompt` / `assembled` | Definition | Hash the cached prompt built when skills are applied, including workspace text and skill index metadata. The definition omits generated skill and resource paths. |
+| Assembled system prompt | `system_prompt` / `assembled` | Definition | Hash the cached prompt built when skills are applied, including workspace text and skill index metadata. The definition omits generated skill and resource paths and does not hash the rebuilt prompt for a projection turn. |
 | Each loaded skill body | `skill` / skill name | Definition | Use `SkillDefinition.Instructions`. |
 | Skill resources and scripts | — | Missing when present | Report `skill_resources`. |
 | Registered tools | `tool` / tool name | Definition | Use descriptions and parameter/output schemas where available. |
