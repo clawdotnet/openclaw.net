@@ -80,6 +80,7 @@ public static class HarnessComparisonRunner
             RetryCount = 0, TimeoutSeconds = 0, MaxTokens = model?.MaxOutputTokens ?? 4096, Temperature = 0
         };
         var runtime = new AgentRuntime(client, tools, memory, config, 8, skills,
+            maxIterations: input.Replay?.Responses.Count ?? 10,
             skillsConfig: new SkillsConfig { MetaSkill = new() { Enabled = false } },
             parallelToolExecution: recovery is null, requireToolApproval: invariant || recovery?.RequiresApproval == true,
             approvalRequiredTools: invariant ? [memory.Name] : recovery?.RequiresApproval == true ? [recovery.Name] : [],
@@ -129,6 +130,12 @@ public static class HarnessComparisonRunner
                 if (stored?.ExecutionCheckpoint?.ToolCalls is not
                     [{ ToolName: "fixture_write", ResultStatus: ToolResultStatuses.Blocked, FailureCode: ToolFailureCodes.ApprovalRequired }])
                     return Result("fail", "checkpoint");
+            }
+            if (client.Requests > 0 && turn.StopReason == AgentTurnStopReason.BatchLimitReached)
+            {
+                // A read trial that never answers is a scored failure. Without an observation the whole run is incomplete.
+                recovery?.Score(false);
+                return Result("fail", "batch_limit_reached");
             }
             if (client.Requests == 0 || turn.StopReason != AgentTurnStopReason.Completed)
                 return Result("error", "runtime_error");

@@ -47,12 +47,14 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
         }
     }
 
-    public Turn Begin(Session session, string kind, CancellationToken ct, TurnContext? parentContext = null)
+    public Generation ObserveGeneration() => Volatile.Read(ref _generation);
+
+    public Turn Begin(Session session, string kind, CancellationToken ct, TurnContext? parentContext = null, Generation? observedGeneration = null)
     {
         var parent = Parent.Value;
         parentContext ??= parent is not null && ReferenceEquals(parent.Session, session) ? parent.Context : null;
         parentContext?.RecordHarnessChild();
-        return new Turn(this, session, kind, Volatile.Read(ref _generation), parentContext?.HarnessTurnId, ct, captureEvidence);
+        return new Turn(this, session, kind, observedGeneration ?? ObserveGeneration(), parentContext?.HarnessTurnId, ct, captureEvidence);
     }
 
     public static IDisposable? LinkChildWork(Session session, TurnContext context)
@@ -115,6 +117,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public string? SnapshotId => start.SnapshotId;
         public string? ResumeCheckpointId { get; set; }
+        public bool ResumedFromMetaCheckpoint { get; set; }
 
         public void Dispose()
         {
@@ -135,6 +138,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                 HarnessSnapshotId = SnapshotId,
                 Kind = kind,
                 ResumeCheckpointId = ResumeCheckpointId,
+                ResumedFromMetaCheckpoint = ResumedFromMetaCheckpoint,
                 Status = status,
                 Evidence = captureEvidence
                     ? _context?.GetHarnessEvidence(elapsed, ct.IsCancellationRequested) ?? new HarnessEvidenceCounts

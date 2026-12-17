@@ -9,7 +9,7 @@ public sealed record RecallInput(string Prompt, RecallDocument[] Notes, string? 
 
 internal sealed record RecallRequest(string Runtime, MemoryRecallConfig Recall, RecallInput Input);
 internal sealed record RecallResponse(string SnapshotId, string Memory, string Context, string Answer,
-    int Requests, int InputBytes, bool ApprovalRequested, bool WriteDispatched);
+    int Requests, int InputBytes, bool ApprovalRequested, bool WriteDispatched, string? FollowUpContext);
 
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, AllowDuplicateProperties = false,

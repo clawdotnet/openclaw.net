@@ -1,8 +1,12 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
 using OpenClaw.Core.Security;
 using OpenClaw.Gateway;
+using OpenClaw.Gateway.Bootstrap;
+using OpenClaw.Gateway.Composition;
 using Xunit;
 
 namespace OpenClaw.Tests;
@@ -66,6 +70,55 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
                 Assert.Equal("test-operator", item.Provenance);
                 Assert.Null(item.EvaluatorVersion);
             });
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenPayloadCannotBeRedacted_ShouldOmitItAndMarkEvidenceIncomplete()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), audits);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        var session = BuildSession(snapshot.Id);
+        var calls = Assert.IsType<List<ToolInvocation>>(session.History[1].ToolCalls);
+        calls[0] = calls[0] with { Arguments = """{"key":"private-example","key":"private-example"}""", Result = "\"\\ud800\"" };
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+
+        Assert.False(manifest.EvidenceComplete);
+        Assert.Contains("tool_payload_redaction_failed:" + TurnId, manifest.Gaps);
+        var archived = Assert.Single(run.Trace.History.SelectMany(item => item.Turn.ToolCalls ?? []));
+        Assert.Equal("[REDACTED: payload unavailable]", archived.Arguments);
+        Assert.Equal("[REDACTED: payload unavailable]", archived.Result);
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenMetaStepResumedOrRanAnUnauditedScript_ShouldReportBothGaps()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = new Session { Id = "session", ChannelId = "test", SenderId = "operator" };
+        var context = new TurnContext { HarnessEvidenceEnabled = true };
+        context.MarkUnauditedHarnessSkillExecution();
+        session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
+        {
+            TurnId = TurnId, Kind = "meta", Status = HarnessTurnAttributionStatuses.Stable,
+            HarnessSnapshotId = snapshot.Id, CompletedAtUtc = DateTimeOffset.UtcNow,
+            ResumedFromMetaCheckpoint = true,
+            Evidence = context.GetHarnessEvidence(TimeSpan.FromMilliseconds(3), cancellationObserved: false)
+        });
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, new(), audits)
+            .CaptureAsync(session, TurnId, Ct));
+
+        Assert.False(manifest.EvidenceComplete);
+        Assert.Contains("prior_checkpoint_exchange_required:" + TurnId, manifest.Gaps);
+        Assert.Contains("skill_execution_not_audited:" + TurnId, manifest.Gaps);
     }
 
     [Fact]
@@ -163,6 +216,67 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.Empty(Directory.GetDirectories(archivePath));
         Assert.Empty(await store.ListAsync(Ct));
         Assert.NotNull(await SaveAsync(store));
+    }
+
+    [Fact]
+    public async Task PruneAsync_WhenOneDirectoryCannotBeDeleted_ShouldPruneOthersAndKeepItsCapacityReserved()
+    {
+        var archivePath = Path.Join(_root, "archive");
+        var clock = new TestClock();
+        using var store = new HarnessEvidenceArchiveStore(archivePath, clock, capacity: 2, retention: TimeSpan.FromDays(1));
+        var first = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        var second = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        Directory.CreateDirectory(Path.Join(archivePath, first.Id, "unexpected"));
+
+        clock.UtcNow += TimeSpan.FromDays(2);
+        await store.PruneAsync(Ct);
+
+        var retained = Path.Join(archivePath, ".expired-" + first.Id);
+        Assert.True(Directory.Exists(Path.Join(retained, "unexpected")));
+        Assert.False(Directory.Exists(Path.Join(archivePath, second.Id)));
+        Assert.NotNull(await SaveAsync(store));
+        Assert.Null(await SaveAsync(store));
+    }
+
+    [Fact]
+    public async Task AppendAsync_WhenNotesRequireJsonEscaping_ShouldHonorOutcomeCountLimit()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        var note = new HarnessEvidenceOutcome
+        {
+            Kind = HarnessEvidenceOutcomeKinds.OperatorFeedback, Source = "operator",
+            Provenance = "test-operator", ObservedAtUtc = DateTimeOffset.UtcNow,
+            Note = new string('\u8a18', 2000)
+        };
+        for (var i = 1; i < 64; i++)
+            Assert.NotNull(await store.AppendAsync(manifest.Id, note, Ct));
+
+        Assert.Equal(64, (await store.ReadAsync(manifest.Id, Ct))!.Outcomes.Count);
+        await Assert.ThrowsAsync<HarnessEvidenceCapacityException>(() => store.AppendAsync(manifest.Id, note, Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AddOpenClawCoreServices_WhenArchiveCaptureIsOff_ShouldOnlyKeepRetentionForAnExistingArchive(bool existing)
+    {
+        var config = new GatewayConfig { Memory = new MemoryConfig { StoragePath = _root } };
+        if (existing)
+            Directory.CreateDirectory(Path.Join(_root, "harness-archive"));
+        var services = new ServiceCollection().AddOpenClawCoreServices(new GatewayStartupContext
+        {
+            Config = config,
+            RuntimeState = new GatewayRuntimeState
+            {
+                RequestedMode = "jit", EffectiveMode = GatewayRuntimeMode.Jit, DynamicCodeSupported = true
+            },
+            IsNonLoopbackBind = false
+        });
+
+        Assert.Equal(existing, services.Any(entry => entry.ServiceType == typeof(IHostedService) &&
+            entry.ImplementationType == typeof(HarnessEvidenceRetentionWorker)));
+        Assert.DoesNotContain(services, entry => entry.ServiceType == typeof(HarnessEvidenceArchiveService));
     }
 
     [Fact]

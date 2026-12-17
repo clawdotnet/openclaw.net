@@ -105,21 +105,24 @@ internal static class CoreServicesExtensions
             services.AddSingleton<HarnessSnapshotPersistenceSink>();
             services.AddSingleton<IHarnessSnapshotSink>(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());
             services.AddHostedService(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());
-            if (config.Learning.HarnessEvidenceArchiveEnabled)
+        }
+        var archiveEnabled = config.Learning.HarnessIdentityEnabled && config.Learning.HarnessEvidenceArchiveEnabled;
+        var archivePath = Path.Join(config.Memory.StoragePath, "harness-archive");
+        // Retain the cleanup worker for data written before either feature flag was disabled.
+        if (archiveEnabled || Directory.Exists(archivePath))
+        {
+            services.AddSingleton(sp =>
             {
-                services.AddSingleton(sp =>
-                {
-                    var webRoot = sp.GetRequiredService<IWebHostEnvironment>().WebRootPath;
-                    var dashboardRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "dashboard");
-                    var servedRoots = string.IsNullOrEmpty(webRoot) ? new[] { dashboardRoot } : [webRoot, dashboardRoot];
-                    return new HarnessEvidenceArchiveStore(Path.Join(config.Memory.StoragePath, "harness-archive"),
-                        servedRoots: servedRoots);
-                });
+                var webRoot = sp.GetRequiredService<IWebHostEnvironment>().WebRootPath;
+                var dashboardRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "dashboard");
+                var servedRoots = string.IsNullOrEmpty(webRoot) ? new[] { dashboardRoot } : [webRoot, dashboardRoot];
+                return new HarnessEvidenceArchiveStore(archivePath, servedRoots: servedRoots);
+            });
+            if (archiveEnabled)
                 services.AddSingleton<HarnessEvidenceArchiveService>();
-                if (config.Learning.HarnessAnalyzerEnabled)
-                    services.AddSingleton<HarnessLessonService>();
-                services.AddHostedService<HarnessEvidenceRetentionWorker>();
-            }
+            if (archiveEnabled && config.Learning.HarnessAnalyzerEnabled)
+                services.AddSingleton<HarnessLessonService>();
+            services.AddHostedService<HarnessEvidenceRetentionWorker>();
         }
 
         services.AddSingleton<RuntimeMetrics>();

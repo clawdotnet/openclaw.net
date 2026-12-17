@@ -9,6 +9,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using OpenClaw.Core.Observability;
 
 namespace OpenClaw.Agent.Tools;
 
@@ -134,7 +135,7 @@ public sealed partial class WebFetchTool : ITool, IDisposable
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) ||
             (uri.Scheme != "http" && uri.Scheme != "https"))
         {
-            return "Error: Invalid URL. Only http:// and https:// are supported.";
+            return ToolReadReport.Failed("Error: Invalid URL. Only http:// and https:// are supported.");
         }
 
         var current = uri;
@@ -173,22 +174,22 @@ public sealed partial class WebFetchTool : ITool, IDisposable
                 if (IsRedirectStatus(response.StatusCode))
                 {
                     if (redirects++ >= MaxRedirects)
-                        return "Error: Too many redirects.";
+                        return ToolReadReport.Failed("Error: Too many redirects.");
 
                     var location = response.Headers.Location;
                     if (location is null)
-                        return $"Error: Redirect ({(int)response.StatusCode}) with no Location header.";
+                        return ToolReadReport.Failed($"Error: Redirect ({(int)response.StatusCode}) with no Location header.");
 
                     var next = location.IsAbsoluteUri ? location : new Uri(current, location);
                     if (next.Scheme != "http" && next.Scheme != "https")
-                        return "Error: Redirected to a non-http(s) URL, which is not allowed.";
+                        return ToolReadReport.Refused("Error: Redirected to a non-http(s) URL, which is not allowed.");
 
                     current = next;
                     continue;
                 }
 
                 if (!response.IsSuccessStatusCode)
-                    return $"Error: HTTP {(int)response.StatusCode} {response.ReasonPhrase}";
+                    return ToolReadReport.Failed($"Error: HTTP {(int)response.StatusCode} {response.ReasonPhrase}");
 
                 var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
 
@@ -253,11 +254,11 @@ public sealed partial class WebFetchTool : ITool, IDisposable
             }
             catch (HttpRequestException ex)
             {
-                return $"Error: Request failed — {ex.Message}";
+                return ToolReadReport.Failed($"Error: Request failed — {ex.Message}");
             }
             catch (TaskCanceledException)
             {
-                return "Error: Request timed out.";
+                return ToolReadReport.TimedOut("Error: Request timed out.");
             }
         }
     }
@@ -380,12 +381,12 @@ public sealed partial class WebFetchTool : ITool, IDisposable
             var addresses = await Dns.GetHostAddressesAsync(uri.Host);
             var blockedIp = addresses.FirstOrDefault(IsBlockedIp);
             if (blockedIp is not null)
-                return $"Error: URL blocked by safety policy - resolved address ({blockedIp}) is blocked for security reasons.";
+                return ToolReadReport.Refused($"Error: URL blocked by safety policy - resolved address ({blockedIp}) is blocked for security reasons.");
             return null;
         }
         catch (Exception ex)
         {
-            return $"Error: DNS resolution failed for {uri.Host} — {ex.Message}";
+            return ToolReadReport.Failed($"Error: DNS resolution failed for {uri.Host} — {ex.Message}");
         }
     }
 

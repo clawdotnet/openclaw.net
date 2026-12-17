@@ -2,6 +2,7 @@ using System.Security;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Observability;
 
 namespace OpenClaw.Core.Skills;
 
@@ -46,7 +47,7 @@ public sealed class LoadSkillTool : ITool
         ct.ThrowIfCancellationRequested();
 
         if (!TryParseSkillName(argumentsJson, out var requested, out var parseError))
-            return ValueTask.FromResult(parseError!);
+            return ValueTask.FromResult(ToolReadReport.Failed(parseError!));
 
         var skills = _provider() ?? [];
         var match = FindSkill(skills, requested!);
@@ -55,12 +56,12 @@ public sealed class LoadSkillTool : ITool
         {
             var available = string.Join(", ",
                 skills.Where(s => !s.DisableModelInvocation).Select(s => s.Name));
-            return ValueTask.FromResult(
-                $"Error: skill '{requested}' not found. Available: {(string.IsNullOrEmpty(available) ? "(none)" : available)}.");
+            return ValueTask.FromResult(ToolReadReport.Failed(
+                $"Error: skill '{requested}' not found. Available: {(string.IsNullOrEmpty(available) ? "(none)" : available)}."));
         }
 
         if (match.DisableModelInvocation)
-            return ValueTask.FromResult($"Error: skill '{match.Name}' is not available for model invocation.");
+            return ValueTask.FromResult(ToolReadReport.Failed($"Error: skill '{match.Name}' is not available for model invocation."));
 
         var body = SkillPromptBuilder.BuildSkillBody(match);
         if (body.Length == 0)

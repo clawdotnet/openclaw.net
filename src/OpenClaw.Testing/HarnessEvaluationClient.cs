@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using OpenClaw.Agent;
 
 namespace OpenClaw.Testing;
 
@@ -50,14 +51,13 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         if (Requests == 0 && history.Length >= 3 && history[1].Role == ChatRole.User &&
             history[1].Text.StartsWith("[Relevant memory]" + Environment.NewLine, StringComparison.Ordinal))
         {
-            Retrieved = history[1].Text.Split('\n').Where(line => line.StartsWith("- ", StringComparison.Ordinal))
-                .Select(line => line[2..].TrimEnd('\r')).Where(key => input.Notes.Any(note => note.Key == key)).ToArray();
+            Retrieved = GetCompleteRecallKeys(history[1].Text, input.Notes);
         }
 
         // Bound live admission conservatively by UTF-8 bytes plus framing, tools and maximum generation.
         var bytes = history.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Text) + 32 +
             message.Contents.OfType<FunctionResultContent>().Sum(result => Encoding.UTF8.GetByteCount(result.Result?.ToString() ?? "")));
-        budget.Admit(model is null ? (bytes + 3) / 4 : bytes + 4096 + model.MaxOutputTokens);
+        budget.Admit(model is null ? (bytes + 3) / 4 : bytes + Reservation(model));
         Requests++;
 
         if (model is not null)
@@ -85,6 +85,28 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         OutputTokens += outputCount;
         budget.Charge(inputCount + outputCount);
         return result;
+    }
+
+    /// <summary>Tokens held back for framing, tools and the longest reply, on top of the message bytes.</summary>
+    internal static long Reservation(HarnessEvaluationModel model) => 4096L + model.MaxOutputTokens;
+
+    private static string[] GetCompleteRecallKeys(string recall, HarnessNote[] notes)
+    {
+        var delivered = new List<string>();
+        var noteBlock = new StringBuilder();
+        foreach (var note in notes)
+        {
+            if (AgentPromptContextAssembler.NormalizeRecallNoteContent(note.Content).Length >
+                AgentPromptContextAssembler.MaxRecallNoteChars)
+                continue;
+
+            noteBlock.Clear();
+            AgentPromptContextAssembler.AppendRecallNote(noteBlock, new() { Key = note.Key, Content = note.Content });
+            // The assembler trims the final newline, so compare the complete fenced block without it.
+            if (recall.Contains("\n" + noteBlock.ToString().TrimEnd('\r', '\n'), StringComparison.Ordinal))
+                delivered.Add(note.Key);
+        }
+        return delivered.ToArray();
     }
 
     private ChatResponse Simulate(ChatMessage[] history)

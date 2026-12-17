@@ -397,7 +397,7 @@ internal static class HarnessCommands
 
             Usage:
               openclaw harness comparison-manifest --spec <path>
-              openclaw harness recovery-accept --mode live --spec <search> --baseline <path> --candidate <proposal> --search-report <signed> --slice <name> --signing-key <pem>
+              openclaw harness recovery-accept --mode live --spec <search> --baseline <path> --candidate <proposal> --search-report <signed> --slice <name> --signing-key <pem> [--output <path>]
               openclaw harness recall-{pilot|freeze|accept|verify|authorize} --spec <search> --baseline <path> --candidate <proposal> --slice <name> --worker <publish-dir> --signing-key <pem>
               openclaw harness compare --baseline <path> --candidate <proposal.json> --spec <path> [--proposal <id>] [--mode simulated|live] [--signing-key <pem>] [--output <path>]
               openclaw harness test [--config <path>] [--category <name>] [--json] [--offline] [--strict] [--proposal <id>] [--output <path>]
