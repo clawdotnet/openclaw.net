@@ -188,6 +188,24 @@ internal static class GatewayBootstrapExtensions
     internal static IReadOnlyList<string> ValidateOptionalFeatureCompatibility(GatewayConfig config)
     {
         var errors = new List<string>();
+        if (config.Learning.HarnessEvidenceArchiveEnabled && !config.Learning.HarnessIdentityEnabled)
+        {
+            errors.Add("Learning.HarnessEvidenceArchiveEnabled requires Learning.HarnessIdentityEnabled=true.");
+        }
+
+        if (config.Learning.HarnessAnalyzerEnabled &&
+            (!config.Learning.Enabled || !config.Learning.HarnessEvidenceArchiveEnabled || !config.Learning.HarnessEvolutionEnabled ||
+             config.Learning.HarnessCandidateEvaluation is null ||
+             config.Learning.HarnessAnalyzerDirectory is not { Length: > 0 } path || !Path.IsPathFullyQualified(path) ||
+             !File.Exists(Path.Join(path, "OpenClaw.HarnessAnalyzer")) ||
+             new DirectoryInfo(path).LinkTarget is not null ||
+             !File.Exists(Path.Join(path, "System.Private.CoreLib.dll")) ||
+             !(OperatingSystem.IsMacOS() && File.Exists("/usr/bin/sandbox-exec") ||
+               OperatingSystem.IsLinux() && File.Exists("/usr/bin/bwrap"))))
+        {
+            errors.Add("Harness analysis requires learning, the evidence archive, harness evolution, an evaluation manifest and an absolute HarnessAnalyzerDirectory containing a self-contained worker on macOS (sandbox-exec) or Linux (bwrap).");
+        }
+
         if (ToolSandboxPolicy.IsOpenSandboxProviderConfigured(config) &&
             !OptionalFeatureSupport.OpenSandboxEnabled)
         {

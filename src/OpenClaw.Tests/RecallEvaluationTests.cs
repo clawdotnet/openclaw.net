@@ -250,6 +250,25 @@ public sealed class RecallEvaluationTests : IDisposable
         }
     }
 
+    [Fact]
+    public void Resolve_WhenWorkerDirectoryIsALink_ShouldUseItsTarget()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Links need extra privileges on Windows.");
+        var root = Directory.CreateTempSubdirectory("recall-link-").FullName;
+        try
+        {
+            var target = Directory.CreateDirectory(Path.Join(root, "v1")).FullName;
+            var link = Path.Join(root, "current");
+            Directory.CreateSymbolicLink(link, target);
+            Assert.Equal(target, RecallSandbox.Resolve(link));
+            Assert.Equal(target, RecallSandbox.Resolve(target));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     public void Dispose()
     {
         _key.Dispose();

@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/OpenClaw.Core/OpenClaw.Core.csproj" />
+    <Compile Include="../../src/Shared/HarnessDiagnosis.cs" Link="HarnessDiagnosis.cs" />
+  </ItemGroup>
+</Project>

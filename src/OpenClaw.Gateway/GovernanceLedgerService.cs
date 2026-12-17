@@ -9,6 +9,8 @@ namespace OpenClaw.Gateway;
 
 internal sealed class GovernanceLedgerService
 {
+    internal event Action<string>? Revoked;
+
     private const int MaxArgumentSummaryChars = 800;
 
     private readonly IGovernanceLedgerStore _store;
@@ -129,6 +131,7 @@ internal sealed class GovernanceLedgerService
         if (revoked is null)
             return null;
 
+        Revoked?.Invoke(revoked.Id);
         AppendEvent(
             revoked,
             action: "governance_ledger_entry_revoked",

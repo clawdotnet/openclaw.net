@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Reflection;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -8,7 +9,7 @@ using OpenClaw.Core.Observability;
 namespace OpenClaw.Agent;
 
 /// <summary>Tracks the observed definition across the runtime's live catalog changes.</summary>
-internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger? logger)
+internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger? logger, bool captureEvidence = false)
 {
     private static readonly AsyncLocal<ParentTurn?> Parent = new();
 
@@ -48,20 +49,21 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
 
     public Generation ObserveGeneration() => Volatile.Read(ref _generation);
 
-    public Turn Begin(Session session, string kind, string? parentTurnId = null, Generation? observedGeneration = null)
+    public Turn Begin(Session session, string kind, CancellationToken ct, TurnContext? parentContext = null, Generation? observedGeneration = null)
     {
         var parent = Parent.Value;
-        return new Turn(this, session, kind, observedGeneration ?? ObserveGeneration(),
-            parentTurnId ?? (parent is not null && ReferenceEquals(parent.Session, session) ? parent.Id : null));
+        parentContext ??= parent is not null && ReferenceEquals(parent.Session, session) ? parent.Context : null;
+        parentContext?.RecordHarnessChild();
+        return new Turn(this, session, kind, observedGeneration ?? ObserveGeneration(), parentContext?.HarnessTurnId, ct, captureEvidence);
     }
 
-    public static IDisposable? LinkChildWork(Session session, string? turnId)
+    public static IDisposable? LinkChildWork(Session session, TurnContext context)
     {
-        if (turnId is null)
+        if (context.HarnessTurnId is null)
             return null;
 
         var prior = Parent.Value;
-        Parent.Value = new ParentTurn(session, turnId);
+        Parent.Value = new ParentTurn(session, context);
         return new RestoreParent(prior);
     }
 
@@ -72,7 +74,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
     {
         if (!history.Any(static turn => turn.HarnessTurnId is not null || turn.HarnessSnapshotId is not null ||
             turn.ToolCalls?.Any(static call => call.HarnessInvocationId is not null ||
-                call.HarnessTurnId is not null || call.HarnessSnapshotId is not null) == true))
+                call.HarnessTurnId is not null || call.HarnessSnapshotId is not null || call.HarnessAuditOrdinal is not null) == true))
         {
             return JsonSerializer.Serialize(history, CoreJsonContext.Default.ListChatTurn);
         }
@@ -84,6 +86,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
             ToolCalls = turn.ToolCalls?.Select(static call => call with
             {
                 HarnessInvocationId = null,
+                HarnessAuditOrdinal = null,
                 HarnessTurnId = null,
                 HarnessSnapshotId = null
             }).ToList()
@@ -94,7 +97,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
     // Reference identity distinguishes different publications, including A -> B -> A.
     internal sealed record Generation(string? SnapshotId);
 
-    private sealed record ParentTurn(Session Session, string Id);
+    private sealed record ParentTurn(Session Session, TurnContext Context);
 
     private sealed class RestoreParent(ParentTurn? prior) : IDisposable
     {
@@ -102,12 +105,19 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
     }
 
     internal sealed class Turn(
-        HarnessIdentityCapture capture, Session session, string kind, Generation start, string? parentTurnId) : IDisposable
+        HarnessIdentityCapture capture, Session session, string kind, Generation start, string? parentTurnId,
+        CancellationToken ct, bool captureEvidence) : IDisposable
     {
+        private readonly long _startedAt = captureEvidence ? Stopwatch.GetTimestamp() : 0;
         private int _completed;
+        private TurnContext? _context;
+        public bool CaptureEvidence => captureEvidence;
+        public void AttachContext(TurnContext context) => _context = context;
+
         public string Id { get; } = Guid.NewGuid().ToString("N");
         public string? SnapshotId => start.SnapshotId;
         public string? ResumeCheckpointId { get; set; }
+        public bool ResumedFromMetaCheckpoint { get; set; }
 
         public void Dispose()
         {
@@ -120,6 +130,7 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                     ? HarnessTurnAttributionStatuses.Stable
                     : HarnessTurnAttributionStatuses.Mixed;
 
+            var elapsed = captureEvidence ? Stopwatch.GetElapsedTime(_startedAt) : TimeSpan.Zero;
             session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
             {
                 TurnId = Id,
@@ -127,7 +138,15 @@ internal sealed class HarnessIdentityCapture(IHarnessSnapshotSink sink, ILogger?
                 HarnessSnapshotId = SnapshotId,
                 Kind = kind,
                 ResumeCheckpointId = ResumeCheckpointId,
+                ResumedFromMetaCheckpoint = ResumedFromMetaCheckpoint,
                 Status = status,
+                Evidence = captureEvidence
+                    ? _context?.GetHarnessEvidence(elapsed, ct.IsCancellationRequested) ?? new HarnessEvidenceCounts
+                    {
+                        ElapsedMs = elapsed.TotalMilliseconds,
+                        CancellationObserved = ct.IsCancellationRequested
+                    }
+                    : null,
                 CompletedAtUtc = DateTimeOffset.UtcNow
             });
         }
