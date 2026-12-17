@@ -340,7 +340,8 @@ public sealed class AgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
-        using var attribution = contractBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -684,7 +685,8 @@ public sealed class AgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
-        using var attribution = contractBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,

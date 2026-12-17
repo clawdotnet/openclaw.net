@@ -10,6 +10,7 @@ using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Memory;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
+using OpenClaw.Core.Services;
 using OpenClaw.Core.Skills;
 using OpenClaw.MicrosoftAgentFrameworkAdapter;
 using Xunit;
@@ -78,6 +79,49 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Empty(session.HarnessTurnAttributions ?? []);
         Assert.Empty(session.History);
         Assert.Empty(_usage.RecentTurns(session.Id));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Run_WhenSessionTokenBudgetIsSpentAtEntry_ShouldNotCreateAnAttribution(bool maf, bool streaming)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var provider = new Provider { OnCall = (_, _) => throw new InvalidOperationException("A rejected turn cannot call the model.") };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, sessionTokenBudget: 10);
+        var session = NewSession();
+        session.AddTokenUsage(10, 0);
+
+        if (streaming)
+        {
+            await foreach (var _ in runtime.RunStreamingAsync(session, "no remaining tokens", Ct)) { }
+        }
+        else
+        {
+            Assert.Contains("token limit", await runtime.RunAsync(session, "no remaining tokens", Ct), StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Empty(session.HarnessTurnAttributions ?? []);
+        Assert.Empty(_usage.RecentTurns(session.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenGoalContinuesAfterAToolCall_ShouldKeepTheRecordedToolCall(bool maf)
+    {
+        var goals = new InMemoryGoalService(NullLogger<InMemoryGoalService>.Instance);
+        using var services = new ServiceCollection().AddSingleton<IGoalService>(goals).BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider { RequestTool = true }, maf, enabled: true);
+        var session = new Session { Id = "goal-session", ChannelId = "cli", SenderId = "test" };
+        goals.CreateGoal(session.Id, "finish the lookup", 50_000, 0);
+
+        await runtime.RunAsync(session, "look it up", Ct);
+
+        var recorded = session.History.Where(turn => turn.Content == "[tool_use]").SelectMany(turn => turn.ToolCalls ?? []);
+        Assert.Equal("identity_lookup", Assert.Single(recorded).ToolName);
     }
 
     [Fact]
@@ -419,12 +463,13 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
         IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, LlmProviderConfig? llm = null,
-        Func<Session, bool>? isContractBudgetSpent = null)
+        Func<Session, bool>? isContractBudgetSpent = null, long sessionTokenBudget = 0)
     {
         var client = Substitute.For<IChatClient>();
         var memory = new FileMemoryStore(_storage, 4);
         var config = new GatewayConfig
         {
+            SessionTokenBudget = sessionTokenBudget,
             Llm = llm ?? new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
             Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
@@ -444,7 +489,8 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
                 enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config,
-                isContractTokenBudgetExceeded: isContractBudgetSpent);
+                isContractTokenBudgetExceeded: isContractBudgetSpent, sessionTokenBudget: sessionTokenBudget,
+                goalService: services.GetService<IGoalService>());
         }
 
         var options = Options.Create(new MafOptions { EnableStreaming = true });

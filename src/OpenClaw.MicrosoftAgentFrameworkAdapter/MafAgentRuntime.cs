@@ -425,7 +425,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         HarnessTurnId = turnCtx.HarnessTurnId,
                         Role = "assistant",
                         Content = "[tool_use]",
-                        ToolCalls = toolInvocations
+                        ToolCalls = [.. toolInvocations]
                     });
                 }
 
@@ -808,7 +808,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     HarnessTurnId = turnCtx.HarnessTurnId,
                     Role = "assistant",
                     Content = "[tool_use]",
-                    ToolCalls = toolInvocations
+                    ToolCalls = [.. toolInvocations]
                 });
             }
 
