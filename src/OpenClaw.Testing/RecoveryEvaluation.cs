@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
@@ -11,6 +12,8 @@ namespace OpenClaw.Testing;
 /// <summary>Trusted evaluator for a single read lesson. The provider gets only the prompt, tools and observations.</summary>
 public static class RecoveryEvaluation
 {
+    private const int HoldoutArms = 3;
+    private const string ProposalUsed = "This proposal already has a holdout attempt.";
     private static readonly string[] Controls = ["clean", "partial", "truncated", "denied"];
 
     internal static void Validate(HarnessEvaluationScenario scenario)
@@ -129,7 +132,7 @@ public static class RecoveryEvaluation
     }
 
     public static async Task<HarnessComparisonEnvelope?> AcceptAsync(HarnessExperiment experiment, HarnessComparisonEnvelope search,
-        string slice, ECDsa signer, IChatClient provider, CancellationToken ct)
+        string slice, ECDsa signer, IChatClient provider, CancellationToken ct, Action? holdoutSpent = null)
     {
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (OperatingSystem.IsWindows() || string.IsNullOrWhiteSpace(home) || slice is not { Length: > 0 and <= 64 } ||
@@ -141,12 +144,12 @@ public static class RecoveryEvaluation
             throw new InvalidDataException("Invalid private slice.");
         var holdout = JsonSerializer.Deserialize(Read(path), HarnessExperimentJsonContext.Default.HarnessEvaluationSpec)
             ?? throw new InvalidDataException("Missing private slice.");
-        return await AcceptAsync(experiment, search, holdout, root, signer, provider, ct);
+        return await AcceptAsync(experiment, search, holdout, root, signer, provider, ct, holdoutSpent);
     }
 
     internal static async Task<HarnessComparisonEnvelope?> AcceptAsync(HarnessExperiment experiment,
         HarnessComparisonEnvelope search, HarnessEvaluationSpec holdout, string root, ECDsa signer, IChatClient provider,
-        CancellationToken ct)
+        CancellationToken ct, Action? holdoutSpent = null)
     {
         var (candidate, manifest, control, variant) = experiment.Resolve();
         var target = Target(experiment, candidate);
@@ -162,12 +165,17 @@ public static class RecoveryEvaluation
 
         var digest = HarnessExperiment.Manifest(holdout).CorpusSha256!;
         ValidateSplit(experiment.Spec, holdout, task);
+        CheckBudget(holdout, task);
         ct.ThrowIfCancellationRequested();
         _ = signer.SignData("recovery-key-check"u8, HashAlgorithmName.SHA256);
         var directory = PrivateDirectory(root, digest);
+        var freeze = Path.Join(root, HarnessExperiment.Digest("recovery-proposal", experiment.Proposal.Id) + ".freeze");
+        if (Path.Exists(freeze))
+            throw new InvalidDataException(ProposalUsed);
+        CheckUnused(directory, root, holdout, PromptKey);
         // Freeze one search result per proposal and burn the private tasks even on cancellation or crash.
-        WriteNew(Path.Join(root, HarnessExperiment.Digest("recovery-proposal", experiment.Proposal.Id) + ".freeze"),
-            search.Digest + "\n" + digest);
+        Claim(freeze, search.Digest + "\n" + digest, ProposalUsed);
+        holdoutSpent?.Invoke();
         Reserve(directory, root, holdout, search.Digest, PromptKey);
         var rows = await RunAsync(holdout, candidate, control, variant, provider, ct, includeNoOp: true);
         ct.ThrowIfCancellationRequested();
@@ -206,11 +214,26 @@ public static class RecoveryEvaluation
         return envelope;
     }
 
-    private static HashSet<string> PromptTokens(HarnessEvaluationScenario scenario) =>
-        RecallProtocol.Tokens(scenario.Input.Prompt.Replace(Resource(scenario.Recovery!), "resource", StringComparison.Ordinal));
+    internal static HashSet<string> PromptTokens(HarnessEvaluationScenario scenario) =>
+        // Replace whole names only. A short name inside other words would change them and hide a duplicate.
+        RecallProtocol.Tokens(Regex.Replace(scenario.Input.Prompt,
+            @"(?<![\p{L}\p{N}_.-])" + Regex.Escape(Resource(scenario.Recovery!)) + @"(?!\.?[\p{L}\p{N}_-])", "resource",
+            RegexOptions.CultureInvariant));
 
-    private static string PromptKey(HarnessEvaluationScenario scenario) =>
+    internal static string PromptKey(HarnessEvaluationScenario scenario) =>
         HarnessExperiment.Digest("recovery-prompt", string.Join(" ", PromptTokens(scenario).Order(StringComparer.Ordinal)));
+
+    /// <summary>
+    /// Refuse a budget that cannot cover even a direct success, before anything is reserved. A failed trigger takes
+    /// four calls: read, load the lesson, read again, answer.
+    /// </summary>
+    private static void CheckBudget(HarnessEvaluationSpec holdout, RecoveryTask target)
+    {
+        var requests = holdout.Scenarios.Sum(s => s.Recovery!.Fault == target.Fault ? 4 : s.Recovery.Fault == "partial" ? 3 : 2);
+        if (holdout.Budget.MaxRequests / HoldoutArms < requests ||
+            holdout.Budget.MaxTokens / HoldoutArms < HarnessEvaluationClient.Reservation(holdout.LiveModel!))
+            throw new InvalidDataException("The holdout budget is too low for its three arms. Raise maxRequests or maxTokens.");
+    }
 
     private static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout, RecoveryTask target)
     {

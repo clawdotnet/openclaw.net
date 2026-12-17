@@ -7,6 +7,7 @@ public sealed record HarnessEvidenceCounts
     public int History { get; init; }
     public int Usage { get; init; }
     public int ToolAudits { get; init; }
+    public bool HasUnauditedSkillExecution { get; init; }
     public int Children { get; init; }
     public bool CancellationObserved { get; init; }
     public double ElapsedMs { get; init; }
@@ -33,6 +34,9 @@ public sealed record HarnessEvidenceTrace
     public IReadOnlyList<HarnessEvidenceHistory> History { get; init; } = [];
     public IReadOnlyList<TurnTokenUsageRecord> Usage { get; init; } = [];
     public IReadOnlyList<HarnessEvidenceToolAudit> ToolAudits { get; init; } = [];
+    /// <summary>Each advertised tool list used in this trace, keyed by the digest in the usage entries.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<HarnessToolset>? Toolsets { get; init; }
 }
 
 public sealed record HarnessEvidenceHistory(int Position, ChatTurn Turn);
@@ -50,6 +54,8 @@ public sealed record HarnessEvidenceToolAudit
     public double DurationMs { get; init; }
     public bool Failed { get; init; }
     public bool TimedOut { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReportedOutcome { get; init; }
     public int ArgumentsBytes { get; init; }
     public int ResultBytes { get; init; }
     public string? GovernanceAction { get; init; }

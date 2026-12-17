@@ -265,6 +265,11 @@ public sealed class AgentRuntime : IAgentRuntime
         }
     }
 
+    public bool IsManagedSkillShadowed(string name) =>
+        _skillsConfig is { Enabled: true } config &&
+        SkillLoader.HasHigherPrecedenceSkill(name, config, _skillWorkspacePath, _pluginSkillDirs,
+            _logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
     public Task<IReadOnlyList<string>> ReloadSkillsAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
@@ -353,7 +358,9 @@ public sealed class AgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         RetireInactiveLesson();
-        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -370,7 +377,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _logger?.LogInformation("[{CorrelationId}] Turn start session={SessionId} channel={ChannelId}",
             turnCtx.CorrelationId, session.Id, session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             AppendContractSnapshot(session, "budget_exceeded");
             LogTurnComplete(turnCtx);
@@ -698,7 +705,9 @@ public sealed class AgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         RetireInactiveLesson();
-        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -715,7 +724,7 @@ public sealed class AgentRuntime : IAgentRuntime
         _logger?.LogInformation("[{CorrelationId}] Streaming turn start session={SessionId} channel={ChannelId}",
             turnCtx.CorrelationId, session.Id, session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             yield return AgentStreamEvent.ErrorOccurred(contractBudgetMessage, "contract_budget_exceeded");
             yield return AgentStreamEvent.Complete();
@@ -1428,6 +1437,10 @@ public sealed class AgentRuntime : IAgentRuntime
         CancellationToken ct,
         McpCallerCredentialContext? callerCredentialContext)
     {
+        if (!_metaSkillsEnabled)
+            return "Error: Meta skill invocation is disabled by runtime policy.";
+
+        var observedGeneration = _harnessIdentity?.ObserveGeneration();
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1513,7 +1526,9 @@ public sealed class AgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
+        using var attribution = _harnessIdentity?.Begin(session, "meta", ct, observedGeneration: observedGeneration);
+        if (attribution is not null)
+            attribution.ResumedFromMetaCheckpoint = resumedFromCheckpoint;
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -1891,6 +1906,7 @@ public sealed class AgentRuntime : IAgentRuntime
                         }
 
                         var stepSw = Stopwatch.StartNew();
+                        turnCtx.MarkUnauditedHarnessSkillExecution();
                         var skillExecResult = await ExecuteMetaSkillExecStepWithPolicyAsync(
                             delegatedSkill,
                             step,

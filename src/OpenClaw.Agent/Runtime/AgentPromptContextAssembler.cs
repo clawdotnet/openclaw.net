@@ -12,6 +12,7 @@ namespace OpenClaw.Agent;
 
 internal sealed class AgentPromptContextAssembler
 {
+    internal const int MaxRecallNoteChars = 2000;
     private readonly IMemoryStore _memory;
     private readonly MemoryRecallConfig? _recall;
     private readonly IUserProfileStore? _profileStore;
@@ -211,20 +212,7 @@ internal sealed class AgentPromptContextAssembler
                 if (sb.Length >= maxChars)
                     break;
 
-                var updated = hit.UpdatedAt == default ? "" : $" updated={hit.UpdatedAt:O}";
-                var header = string.IsNullOrWhiteSpace(hit.Key) ? "- (note)" : $"- {hit.Key}";
-                sb.Append(header);
-                sb.Append(updated);
-                sb.AppendLine();
-
-                var content = hit.Content ?? "";
-                content = content.Replace("\r\n", "\n", StringComparison.Ordinal);
-                if (content.Length > 2000)
-                    content = content[..2000] + "\u2026";
-
-                sb.AppendLine("  ---");
-                sb.AppendLine(Indent(content, "  "));
-                sb.AppendLine("  ---");
+                AppendRecallNote(sb, hit);
             }
 
             var text = sb.ToString().TrimEnd();
@@ -459,6 +447,22 @@ internal sealed class AgentPromptContextAssembler
             contents.Add(new TextContent(content));
 
         return contents;
+    }
+
+    internal static string NormalizeRecallNoteContent(string? content) =>
+        (content ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    internal static void AppendRecallNote(StringBuilder builder, MemoryNoteHit hit)
+    {
+        var updated = hit.UpdatedAt == default ? "" : $" updated={hit.UpdatedAt:O}";
+        builder.Append(string.IsNullOrWhiteSpace(hit.Key) ? "- (note)" : $"- {hit.Key}");
+        builder.AppendLine(updated);
+        var content = NormalizeRecallNoteContent(hit.Content);
+        if (content.Length > MaxRecallNoteChars)
+            content = content[..MaxRecallNoteChars] + "\u2026";
+        builder.AppendLine("  ---");
+        builder.AppendLine(Indent(content, "  "));
+        builder.AppendLine("  ---");
     }
 
     private static string Indent(string value, string prefix)

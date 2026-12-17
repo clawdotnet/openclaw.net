@@ -1,5 +1,6 @@
 using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
 
 namespace OpenClaw.Agent.Tools;
 
@@ -31,10 +32,10 @@ public sealed class FileReadTool : ITool
         var resolvedPath = ToolPathPolicy.ResolveRealPath(path);
 
         if (!ToolPathPolicy.IsReadAllowed(_config, resolvedPath))
-            return $"Error: Read access denied for path: {path}";
+            return ToolReadReport.Refused($"Error: Read access denied for path: {path}");
 
         if (!File.Exists(resolvedPath))
-            return $"Error: File not found: {path}";
+            return ToolReadReport.Failed($"Error: File not found: {path}");
 
         await using var stream = new FileStream(resolvedPath, new FileStreamOptions
         {

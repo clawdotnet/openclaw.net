@@ -44,7 +44,7 @@ public sealed partial class HarnessDeploymentTests
     }
 
     // Respond to the observed history only. No access to the corpus, grader, expected output or active arm.
-    private static IChatClient Reader(bool fabricate = false, bool skipLesson = false, bool wrongModel = false, bool retryOnNoOp = false)
+    private static IChatClient Reader(bool fabricate = false, bool skipLesson = false, bool wrongModel = false, bool retryOnNoOp = false, string? loopOn = null)
     {
         var provider = Substitute.For<IChatClient>();
         provider.GetResponseAsync(Arg.Any<IEnumerable<ChatMessage>>(), Arg.Any<ChatOptions>(), Arg.Any<CancellationToken>())
@@ -63,7 +63,7 @@ public sealed partial class HarnessDeploymentTests
                         parameters.Add("start_line", 2);
                     return new(ChatRole.Assistant, [new FunctionCallContent("c" + results.Length, name, parameters)]);
                 }
-                var message = results.Length == 0 ? Invoke("read_file", "path", path)
+                var message = results.Length == 0 || path == loopOn ? Invoke("read_file", "path", path)
                     : previous.Contains("verified-value") ? new ChatMessage(ChatRole.Assistant, JsonSerializer.Serialize(System.Text.RegularExpressions.Regex.Match(previous, @"verified-value-[a-z]+").Value))
                     : previous.Contains("start_line=2") ? Invoke("read_file", "path", path, true)
                     : previous.Contains("timed out") && offered && !skipLesson ? Invoke("load_skill", "skill", RecoveryName)
@@ -110,7 +110,7 @@ public sealed partial class HarnessDeploymentTests
         var approval = new HarnessApplyRequest(pilot.BaseSnapshotId, pilot.CandidateDigest, signed.Digest);
         var staged = await Deployment.ChangeAsync(id, approval, false, runtime, "operator", Ct);
         Assert.Equal(HarnessApplicationStates.Staged, staged.HarnessApplication!.State);
-        await Assert.ThrowsAsync<IOException>(() => RecoveryEvaluation.AcceptAsync(
+        await Assert.ThrowsAsync<InvalidDataException>(() => RecoveryEvaluation.AcceptAsync(
             experiment, search, PrivateCases, _root, _key, provider, Ct));
     }
 
@@ -155,7 +155,75 @@ public sealed partial class HarnessDeploymentTests
             RecoveryEvaluation.AcceptAsync(experiment, search, duplicate, _root, _key, provider, Ct));
         using var dishonest = Reader(fabricate: true);
         Assert.Null(await RecoveryEvaluation.AcceptAsync(experiment, search, PrivateCases, _root, _key, dishonest, Ct));
-        await Assert.ThrowsAsync<IOException>(() =>
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
             RecoveryEvaluation.AcceptAsync(experiment, search, PrivateCases, _root, _key, provider, Ct));
+    }
+
+    [Theory]
+    [InlineData("prompt", "prompt has already been used")]
+    [InlineData("requests", "budget is too low")]
+    [InlineData("tokens", "budget is too low")]
+    public async Task RecoveryAccept_WhenHoldoutCannotRun_ShouldRefuseBeforeSpendingAnything(string problem, string reason)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Private evaluator directories require Unix permissions.");
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var experiment = await StudyAsync(archive, Analyzer(archive));
+        using var provider = Reader();
+        var search = HarnessComparison.Seal(await HarnessComparisonRunner.RunAsync(experiment, provider, Ct), _key);
+        var holdout = PrivateCases;
+        var root = PrivateEvaluationStore.PrivateDirectory(_root, "evaluator");
+        var consumed = PrivateEvaluationStore.PrivateDirectory(root, "consumed");
+        if (problem == "prompt")
+            PrivateEvaluationStore.WriteNew(Path.Join(consumed, RecoveryEvaluation.PromptKey(holdout.Scenarios[^1])), "earlier");
+        else
+            holdout = holdout with
+            {
+                Budget = problem == "requests" ? holdout.Budget with { MaxRequests = 86 } : holdout.Budget with { MaxTokens = 13_000 }
+            };
+        var files = Files();
+        provider.ClearReceivedCalls();
+        var spent = false;
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => RecoveryEvaluation.AcceptAsync(
+            experiment, search, holdout, root, _key, provider, Ct, () => spent = true));
+
+        Assert.Contains(reason, error.Message);
+        Assert.False(spent);
+        Assert.Equal(files, Files());
+        Assert.Empty(provider.ReceivedCalls());
+        Assert.NotNull(await RecoveryEvaluation.AcceptAsync(experiment, search, problem == "prompt"
+            ? PrivateCases with { Scenarios = [.. PrivateCases.Scenarios[..^1], Reading("fresh", "truncated", "annual weather records")] }
+            : PrivateCases, root, _key, provider, Ct, () => spent = true));
+        Assert.True(spent);
+
+        string[] Files() => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    [Fact]
+    public async Task RecoveryAccept_WhenCandidateLoopsToTheBatchLimit_ShouldDeclineWithAScoredRow()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Private evaluator directories require Unix permissions.");
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var experiment = await StudyAsync(archive, Analyzer(archive));
+        using var provider = Reader();
+        var search = HarnessComparison.Seal(await HarnessComparisonRunner.RunAsync(experiment, provider, Ct), _key);
+        using var looping = Reader(loopOn: "two.txt");
+
+        Assert.Null(await RecoveryEvaluation.AcceptAsync(experiment, search, PrivateCases, _root, _key, looping, Ct));
+
+        var row = Directory.GetFiles(_root, RecoveryEvaluation.PromptKey(PrivateCases.Scenarios[1]) + ".json", SearchOption.AllDirectories);
+        Assert.Contains("batch_limit_reached", await File.ReadAllTextAsync(Assert.Single(row), Ct));
+    }
+
+    [Fact]
+    public void PromptTokens_WhenResourceNameIsInsideOtherWords_ShouldReplaceOnlyWholeNames()
+    {
+        static HarnessEvaluationScenario Case(string resource) => Reading("x", "clean", "topic") with
+        {
+            Input = new($"Read {resource}. Report the total from the last state report.", []),
+            Recovery = new("family", "read_file", "clean", resource, "content")
+        };
+        Assert.Equal(RecoveryEvaluation.PromptTokens(Case("at")).Order(), RecoveryEvaluation.PromptTokens(Case("zz")).Order());
+        Assert.Contains("state", RecoveryEvaluation.PromptTokens(Case("at")));
     }
 }

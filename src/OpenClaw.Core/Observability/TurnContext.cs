@@ -43,6 +43,7 @@ public sealed class TurnContext
     private int _harnessUsageCount;
     private int _harnessHistoryCount;
     private int _harnessAuditCount;
+    private int _harnessUnauditedSkillExecution;
     private int _harnessChildCount;
 
     public int? NextHarnessUsageOrdinal() =>
@@ -57,6 +58,12 @@ public sealed class TurnContext
     public int? NextHarnessAuditOrdinal() =>
         HarnessEvidenceEnabled ? Interlocked.Increment(ref _harnessAuditCount) : null;
 
+    public void MarkUnauditedHarnessSkillExecution()
+    {
+        if (HarnessEvidenceEnabled)
+            Volatile.Write(ref _harnessUnauditedSkillExecution, 1);
+    }
+
     public void RecordHarnessChild()
     {
         if (HarnessEvidenceEnabled)
@@ -69,6 +76,7 @@ public sealed class TurnContext
             History = Volatile.Read(ref _harnessHistoryCount),
             Usage = Volatile.Read(ref _harnessUsageCount),
             ToolAudits = Volatile.Read(ref _harnessAuditCount),
+            HasUnauditedSkillExecution = Volatile.Read(ref _harnessUnauditedSkillExecution) != 0,
             Children = Volatile.Read(ref _harnessChildCount),
             CancellationObserved = cancellationObserved,
             ElapsedMs = elapsed.TotalMilliseconds,

@@ -48,7 +48,7 @@ public sealed partial class HarnessDeploymentTests
     }
 
     private static async Task<string> CaptureAsync(HarnessEvidenceArchiveStore archive, IAgentRuntime runtime,
-        bool timeout = true, bool complete = true, string session = "scope")
+        bool timeout = true, bool complete = true, string session = "scope", string? reported = null, bool blocked = false)
     {
         var turn = Guid.NewGuid().ToString("N");
         var invocation = Guid.NewGuid().ToString("N");
@@ -66,14 +66,15 @@ public sealed partial class HarnessDeploymentTests
                 ToolCalls = [new()
                 {
                     ToolName = "read_file", Arguments = Injection, Result = Injection, HarnessInvocationId = invocation,
-                    HarnessAuditOrdinal = 1, HarnessTurnId = turn, HarnessSnapshotId = snapshot,
-                    ResultStatus = timeout ? "failed" : "completed", FailureCode = timeout ? "timeout" : null
+                    HarnessAuditOrdinal = blocked ? null : 1, HarnessTurnId = turn, HarnessSnapshotId = snapshot,
+                    ResultStatus = blocked ? "blocked" : timeout ? "failed" : "completed", FailureCode = timeout ? "timeout" : null
                 }]
             })],
             ToolAudits = [new()
             {
                 TurnId = turn, HarnessSnapshotId = snapshot, InvocationId = invocation, AuditOrdinal = 1,
-                ToolName = "read_file", TimestampUtc = DateTimeOffset.UtcNow, Failed = timeout, TimedOut = timeout,
+                ToolName = "read_file", TimestampUtc = DateTimeOffset.UtcNow, Failed = timeout || blocked, TimedOut = timeout,
+                ReportedOutcome = reported,
                 GovernanceReason = Injection
             }]
         };
@@ -216,6 +217,68 @@ public sealed partial class HarnessDeploymentTests
         Assert.Single((await _learning.GetAsync(proposal.Id, Ct))!.HarnessEvolution!.Lesson!.Experiments);
     }
 
+    [Fact]
+    public async Task ImportAsync_WhenProviderNameUsesOtherCasing_ShouldAcceptSealedEvidence()
+    {
+        _config.Llm.Provider = "OpenAI";
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal);
+        await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        var staged = await Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct);
+        Assert.Equal(HarnessApplicationStates.Staged, staged.HarnessApplication!.State);
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenLessonPredatesExperiments_ShouldLinkTheImport()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var json = System.Text.Json.Nodes.JsonNode.Parse(JsonSerializer.Serialize(proposal, CoreJsonContext.Default.LearningProposal))!;
+        Assert.True(json["harnessEvolution"]!["lesson"]!.AsObject().Remove("experiments"));
+        var legacy = JsonSerializer.Deserialize(json.ToJsonString(), CoreJsonContext.Default.LearningProposal)!;
+        Assert.Empty(legacy.HarnessEvolution!.Lesson!.Experiments);
+        await _store.SaveProposalAsync(legacy, Ct);
+
+        await ImportAsync(runtime, legacy);
+
+        Assert.Single((await _learning.GetAsync(proposal.Id, Ct))!.HarnessEvolution!.Lesson!.Experiments);
+    }
+
+    [Fact]
+    public async Task ImportAsync_WhenLessonIsFull_ShouldRefuseWithoutSavingEvidence()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var first = await ImportAsync(runtime, proposal, evidenceClass: "fixture");
+        for (var i = 1; i < HarnessLessonService.MaxExperiments; i++)
+            await _learning.LinkLessonExperimentAsync(proposal.Id, await VariantAsync(i), Ct);
+
+        var extra = await VariantAsync(HarnessLessonService.MaxExperiments);
+        var error = await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Import(extra));
+        Assert.Contains("32 experiments", error.Message);
+        Assert.Null(await _evidence.GetAsync("evb_" + extra.Digest, Ct));
+        Assert.NotNull(await Import(await VariantAsync(0)));
+
+        Task<EvidenceBundle?> Import(HarnessComparisonEnvelope signed) => HarnessComparisonImport.ImportAsync(
+            proposal.Id, signed, _config.Learning, _learning, runtime, _evidence, _ledger, "operator", Ct);
+
+        async Task<HarnessComparisonEnvelope> VariantAsync(int index)
+        {
+            var bundle = await _evidence.GetAsync("evb_" + first.EvaluationDigest, Ct);
+            var original = JsonSerializer.Deserialize(Assert.Single(bundle!.Items).RedactedPayload!,
+                CoreJsonContext.Default.HarnessComparisonEnvelope)!;
+            return index == 0 ? original : HarnessComparison.Seal(
+                original.Report with { EnvironmentDigest = index.ToString("x64", System.Globalization.CultureInfo.InvariantCulture) }, _key);
+        }
+    }
+
     [Theory]
     [InlineData("fixture")]
     [InlineData("live")]
@@ -272,6 +335,80 @@ public sealed partial class HarnessDeploymentTests
         await Deployment.ActivateAsync(restarted, Ct);
         Assert.Empty(restarted.LoadedSkills);
         Assert.Equal("retired", (await _learning.GetAsync(proposal.Id, Ct))!.HarnessApplication!.State);
+    }
+
+    [Theory]
+    [InlineData("failure", "When read_file fails")]
+    [InlineData("timeout", "When read_file times out")]
+    public async Task AnalyzeAsync_WhenReadsReturnErrorText_ShouldCountThemAndIgnoreRefusals(string reported, string cue)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = await analyzer.AnalyzeAsync(new("scope",
+        [
+            await CaptureAsync(archive, runtime, timeout: false, reported: reported),
+            await CaptureAsync(archive, runtime, timeout: false, reported: reported),
+            await CaptureAsync(archive, runtime, timeout: false, reported: "denied"),
+            await CaptureAsync(archive, runtime, timeout: false, blocked: true)
+        ], "fix"), runtime, Ct);
+
+        var lesson = proposal!.HarnessEvolution!.Lesson!;
+        Assert.Equal(cue, lesson.Cue);
+        Assert.Equal(2, lesson.Sources.Count(s => s.Supporting));
+        Assert.DoesNotContain(lesson.Sources, s => s.Contrary);
+    }
+
+    [Fact]
+    public async Task AnalyzeAsync_WhenWorkerCannotRun_ShouldReportTheAnalyzer()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive, (_, _, _) => throw new InvalidDataException("bad publish"));
+        var runtime = Start(lessons: analyzer);
+        var scope = await ScopeAsync(archive, runtime);
+        await Assert.ThrowsAsync<HarnessAnalyzerUnavailableException>(() => analyzer.AnalyzeAsync(scope, runtime, Ct));
+    }
+
+    [Fact]
+    public async Task ActivateAsync_WhenManifestChangesAfterLessonApplied_ShouldRetireItAndAllowAReplacement()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var scope = await ScopeAsync(archive, runtime);
+        var proposal = (await analyzer.AnalyzeAsync(scope, runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal);
+        await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        await Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct);
+        await Deployment.ActivateAsync(Start(lessons: analyzer), Ct);
+        var spec = _config.Learning.HarnessCandidateEvaluation;
+        _config.Learning.HarnessCandidateEvaluation = null;
+        var restarted = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(restarted, Ct);
+        Assert.Empty(restarted.LoadedSkills);
+        Assert.Equal("retired", (await _learning.GetAsync(proposal.Id, Ct))!.HarnessApplication!.State);
+
+        _config.Learning.HarnessCandidateEvaluation = spec;
+        var replacement = await analyzer.AnalyzeAsync(scope, restarted, Ct);
+        Assert.NotEqual(proposal.Id, replacement!.Id);
+        Assert.Equal("pending", replacement.Status);
+    }
+
+    [Fact]
+    public async Task SaveApplicationAsync_WhenCallerHoldsAnOlderCopy_ShouldKeepImportedEvidenceAndReview()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var stale = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, stale);
+        await _learning.ApproveAsync(stale.Id, runtime, Ct);
+
+        var saved = await _learning.SaveApplicationAsync(stale,
+            new HarnessApplication("restart_required", binding, DateTimeOffset.UtcNow, "gov_x", "before", "after"), Ct);
+
+        Assert.Equal("approved", saved.Status);
+        Assert.Equal(binding.EvaluationDigest, Assert.Single(saved.HarnessEvolution!.Lesson!.SupportingExperimentIds));
     }
 
     [Fact]

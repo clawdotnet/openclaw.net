@@ -3,10 +3,14 @@ using System.Text.Json;
 using OpenClaw.Agent;
 using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
+using OpenClaw.Core.Observability;
 using OpenClaw.Diagnosis;
 using OpenClaw.Isolation;
 
 namespace OpenClaw.Gateway;
+
+/// <summary>The worker could not start or run. The archive itself is not at fault.</summary>
+internal sealed class HarnessAnalyzerUnavailableException(Exception inner) : Exception("Isolated analyzer unavailable.", inner);
 
 /// <summary>Only this trusted side resolves archive IDs, evidence, the active base and the review queue.</summary>
 internal sealed class HarnessLessonService(
@@ -16,6 +20,7 @@ internal sealed class HarnessLessonService(
     private static readonly SemaphoreSlim AnalysisGate = new(1, 1);
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private const int MaxRuns = 8;
+    internal const int MaxExperiments = 32;
     internal Func<string, DiagnosisInput, CancellationToken, Task<string?>> Worker { get; init; } = RunWorkerAsync;
 
     internal async Task<LearningProposal?> AnalyzeAsync(HarnessAnalysisRequest scope, IAgentRuntime runtime, CancellationToken ct)
@@ -27,7 +32,15 @@ internal sealed class HarnessLessonService(
         try
         {
             var (input, manifests) = await ResolveAsync(scope, runtime, ct);
-            var candidate = await Worker(directory, input, ct);
+            string? candidate;
+            try
+            {
+                candidate = await Worker(directory, input, ct);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+            {
+                throw new HarnessAnalyzerUnavailableException(ex);
+            }
             var diagnosis = HarnessDiagnosis.Analyze(input);
             if (diagnosis is null && candidate is null)
                 return null;
@@ -101,6 +114,11 @@ internal sealed class HarnessLessonService(
             {
                 if (!HarnessDiagnosis.Supported(audit.ToolName))
                     continue;
+                // A refused read is neither a recoverable failure nor a successful read.
+                if (audit.ReportedOutcome == ToolReadReport.Denied || audit.Failed && calls.Any(c =>
+                        c.HarnessInvocationId == audit.InvocationId && c.HarnessTurnId == manifest.TurnId &&
+                        c.ToolName == audit.ToolName && c.ResultStatus == ToolResultStatuses.Blocked))
+                    continue;
                 if (events.Count >= 128 || audit.AuditOrdinal is null || audit.HarnessSnapshotId != snapshotId ||
                     !snapshot.Inputs.Any(i => i.Kind == HarnessSnapshotInputKinds.Tool && i.Name == audit.ToolName) ||
                     !calls.Any(c => c.HarnessInvocationId == audit.InvocationId && c.HarnessAuditOrdinal == audit.AuditOrdinal &&
@@ -108,7 +126,8 @@ internal sealed class HarnessLessonService(
                         c.ResultStatus == (audit.Failed ? ToolResultStatuses.Failed : ToolResultStatuses.Completed) &&
                         (c.FailureCode == ToolFailureCodes.Timeout) == audit.TimedOut))
                     throw Conflict();
-                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" : "completed"));
+                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" :
+                    audit.ReportedOutcome ?? "completed"));
             }
             traces.Add(new(traces.Count, events.ToArray()));
         }
@@ -191,10 +210,10 @@ internal sealed class HarnessLessonService(
         // Recompute from the complete set of signed imports. A retry after a partial import cannot hide a loss.
         var imports = await evidence.ListAsync(new()
         {
-            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = 33
+            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = MaxExperiments + 1
         }, ct);
         var snapshot = await validation.LoadSnapshotAsync(input.SnapshotId, ct);
-        if (lesson.Experiments is not { Length: > 0 and <= 32 } || imports.Count != lesson.Experiments.Length ||
+        if (lesson.Experiments is not { Length: > 0 and <= MaxExperiments } || imports.Count != lesson.Experiments.Length ||
             lesson.SupportingExperimentIds.Distinct().Count() != lesson.SupportingExperimentIds.Length ||
             lesson.Experiments.Count(e => e.EvidenceClass == "sealed") != lesson.SupportingExperimentIds.Length)
             throw Conflict();

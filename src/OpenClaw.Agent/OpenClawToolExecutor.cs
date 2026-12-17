@@ -658,6 +658,8 @@ public sealed class OpenClawToolExecutor
         var afterHookCtx = hookCtx;
         var dispatchStarted = false;
         HarnessToolEvidence? evidence = null;
+        using var readReport = turnCtx.HarnessTurnId is not null &&
+            tool is FileReadTool or WebFetchTool or WebSearchTool or LoadSkillTool ? ToolReadReport.Begin() : null;
         try
         {
             var substitution = await _sentinelSubstitution.SubstituteAsync(new SentinelSubstitutionContext
@@ -852,6 +854,7 @@ public sealed class OpenClawToolExecutor
             HarnessInvocationId = invocationId,
             HarnessAuditOrdinal = auditOrdinal,
             HarnessResult = !toolFailed && originalResult == result ? evidence : null,
+            ReportedOutcome = toolFailed ? null : readReport?.Outcome,
             DurationMs = sw.Elapsed.TotalMilliseconds,
             Failed = toolFailed,
             TimedOut = toolTimedOut,

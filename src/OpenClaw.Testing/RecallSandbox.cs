@@ -6,7 +6,15 @@ namespace OpenClaw.Testing;
 
 internal sealed class RecallSandbox(string distribution) : IDisposable
 {
-    private readonly OfflineWorkerSandbox _sandbox = new(Path.GetFullPath(distribution), "OpenClaw.RecallWorker");
+    private readonly OfflineWorkerSandbox _sandbox = new(Resolve(distribution), "OpenClaw.RecallWorker");
+
+    // The evaluator operator chooses this directory, so a link such as `current` is allowed. The sandbox hashes its files.
+    internal static string Resolve(string distribution)
+    {
+        var path = Path.GetFullPath(distribution);
+        return new DirectoryInfo(path).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
+    }
+
     internal string Digest => _sandbox.Digest;
 
     internal async Task<RecallResponse> RunAsync(RecallRequest request, CancellationToken ct)

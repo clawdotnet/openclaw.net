@@ -41,6 +41,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
     private readonly ITurnRoutingPolicy _turnRoutingPolicy;
     private readonly ILogger? _logger;
     private readonly LlmProviderConfig _config;
+    private readonly int _maxTokens;
+    private readonly float _temperature;
     private readonly SkillsConfig? _skillsConfig;
     private readonly bool _metaSkillsEnabled;
     private readonly string? _skillWorkspacePath;
@@ -112,6 +114,9 @@ public sealed class MafAgentRuntime : IAgentRuntime
             ?? NoopTurnRoutingPolicy.Instance;
         _logger = logger;
         _config = context.Config.Llm;
+        // Admin settings persist these changes for the next restart, as in the native runtime.
+        _maxTokens = _config.MaxTokens;
+        _temperature = _config.Temperature;
         _skillsConfig = context.SkillsConfig;
         _metaSkillsEnabled = context.SkillsConfig?.MetaSkill.Enabled ?? true;
         _skillWorkspacePath = context.WorkspacePath;
@@ -157,8 +162,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 Provider = _config.Provider,
                 Model = _config.Model,
                 FallbackModels = _config.FallbackModels?.ToArray() ?? [],
-                MaxTokens = _config.MaxTokens,
-                Temperature = _config.Temperature,
+                MaxTokens = _maxTokens,
+                Temperature = _temperature,
                 MaxHistoryTurns = _maxHistoryTurns,
                 MaxIterations = _maxIterations,
                 EnableCompaction = _enableCompaction,
@@ -214,6 +219,11 @@ public sealed class MafAgentRuntime : IAgentRuntime
             }
         }
     }
+
+    public bool IsManagedSkillShadowed(string name) =>
+        _skillsConfig is { Enabled: true } config &&
+        SkillLoader.HasHigherPrecedenceSkill(name, config, _skillWorkspacePath, _pluginSkillDirs,
+            _logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
 
     public Task<IReadOnlyList<string>> ReloadSkillsAsync(CancellationToken ct = default)
     {
@@ -316,7 +326,9 @@ public sealed class MafAgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         RetireInactiveLesson();
-        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -335,14 +347,14 @@ public sealed class MafAgentRuntime : IAgentRuntime
             session.Id,
             session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             AppendContractSnapshot(session, "budget_exceeded");
             LogTurnComplete(turnCtx);
             return Agent.AgentTurnResult.Completed(contractBudgetMessage);
         }
 
-        if (_sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget)
+        if (sessionBudgetRejected)
         {
             LogTurnComplete(turnCtx);
             return new Agent.AgentTurnResult
@@ -428,7 +440,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         HarnessTurnId = turnCtx.HarnessTurnId,
                         Role = "assistant",
                         Content = "[tool_use]",
-                        ToolCalls = toolInvocations
+                        ToolCalls = [.. toolInvocations]
                     });
                 }
 
@@ -562,7 +574,9 @@ public sealed class MafAgentRuntime : IAgentRuntime
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
         RetireInactiveLesson();
-        using var attribution = _harnessIdentity?.Begin(session, "turn", ct);
+        var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
+        var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
+        using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -581,7 +595,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             session.Id,
             session.ChannelId);
 
-        if (TryRejectContractBudget(session, out var contractBudgetMessage))
+        if (contractBudgetRejected)
         {
             yield return AgentStreamEvent.ErrorOccurred(contractBudgetMessage, "contract_budget_exceeded");
             yield return AgentStreamEvent.Complete();
@@ -590,7 +604,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             yield break;
         }
 
-        if (_sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget)
+        if (sessionBudgetRejected)
         {
             yield return AgentStreamEvent.ErrorOccurred(
                 "You've reached the token limit for this session. Please start a new conversation.",
@@ -810,7 +824,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     HarnessTurnId = turnCtx.HarnessTurnId,
                     Role = "assistant",
                     Content = "[tool_use]",
-                    ToolCalls = toolInvocations
+                    ToolCalls = [.. toolInvocations]
                 });
             }
 
@@ -886,8 +900,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
         var options = new ChatOptions
         {
             ModelId = session.ModelOverride ?? _config.Model,
-            MaxOutputTokens = _config.MaxTokens,
-            Temperature = _config.Temperature,
+            MaxOutputTokens = _maxTokens,
+            Temperature = _temperature,
             ResponseFormat = responseSchema.HasValue
                 ? ChatResponseFormat.ForJsonSchema(responseSchema.Value, "response")
                 : null
@@ -1166,6 +1180,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
         var callerExecution = AgentExecutionContextScope.TryGetCurrent();
 
+        var observedGeneration = _harnessIdentity?.ObserveGeneration();
         var metaSkill = LoadedSkills.FirstOrDefault(skill =>
             skill.Kind == SkillKind.Meta &&
             !skill.DisableModelInvocation &&
@@ -1251,7 +1266,9 @@ public sealed class MafAgentRuntime : IAgentRuntime
                     preserveCheckpoint: true);
             }
         }
-        using var attribution = _harnessIdentity?.Begin(session, "meta", ct);
+        using var attribution = _harnessIdentity?.Begin(session, "meta", ct, observedGeneration: observedGeneration);
+        if (attribution is not null)
+            attribution.ResumedFromMetaCheckpoint = resumedFromCheckpoint;
         var turnCtx = new TurnContext
         {
             HarnessEvidenceEnabled = attribution?.CaptureEvidence == true,
@@ -1264,12 +1281,13 @@ public sealed class MafAgentRuntime : IAgentRuntime
         };
         attribution?.AttachContext(turnCtx);
 
+        using var metaCompletion = _logger?.IsEnabled(LogLevel.Information) == true ? new MetaCompletionLog(_logger, turnCtx) : null;
         using var executionScope = AgentExecutionContextScope.Push(new AgentExecutionContext
         {
             Session = session,
             TurnContext = turnCtx,
             SystemPromptLength = GetSystemPromptLength(session),
-            SkillPromptLength = _skillPromptLength,
+            SkillPromptLength = 0,
             SessionTokenBudget = _sessionTokenBudget,
             ToolInvocations = [],
             McpCallerCredentialContext = callerCredentialContext,
@@ -1643,6 +1661,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         }
 
                         var stepSw = Stopwatch.StartNew();
+                        turnCtx.MarkUnauditedHarnessSkillExecution();
                         var skillExecResult = await ExecuteMetaSkillExecStepWithPolicyAsync(
                             delegatedSkill,
                             step,
@@ -1719,8 +1738,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         var options = new ChatOptions
                         {
                             ModelId = session.ModelOverride ?? _config.Model,
-                            MaxOutputTokens = _config.MaxTokens,
-                            Temperature = _config.Temperature
+                            MaxOutputTokens = _maxTokens,
+                            Temperature = _temperature
                         };
 
                         var stepSw = Stopwatch.StartNew();
@@ -1788,8 +1807,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         var options = new ChatOptions
                         {
                             ModelId = session.ModelOverride ?? _config.Model,
-                            MaxOutputTokens = GetOptionalInt32(stepArgs, "max_tokens") ?? _config.MaxTokens,
-                            Temperature = GetOptionalSingle(stepArgs, "temperature") ?? _config.Temperature
+                            MaxOutputTokens = GetOptionalInt32(stepArgs, "max_tokens") ?? _maxTokens,
+                            Temperature = GetOptionalSingle(stepArgs, "temperature") ?? _temperature
                         };
                         var messages = new List<ChatMessage>
                         {
@@ -2335,8 +2354,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 var chatOptions = new ChatOptions
                 {
                     ModelId = session.ModelOverride ?? _config.Model,
-                    MaxOutputTokens = GetOptionalInt32(stepArgs, "max_tokens") ?? _config.MaxTokens,
-                    Temperature = GetOptionalSingle(stepArgs, "temperature") ?? _config.Temperature
+                    MaxOutputTokens = GetOptionalInt32(stepArgs, "max_tokens") ?? _maxTokens,
+                    Temperature = GetOptionalSingle(stepArgs, "temperature") ?? _temperature
                 };
                 var messages = new List<ChatMessage>
                 {
@@ -3942,6 +3961,12 @@ public sealed class MafAgentRuntime : IAgentRuntime
             "[{CorrelationId}] MAF turn complete: {Summary}",
             turnCtx.CorrelationId,
             turnCtx.ToString());
+    }
+
+    private sealed class MetaCompletionLog(ILogger logger, TurnContext context) : IDisposable
+    {
+        public void Dispose() =>
+            logger.LogInformation("[{CorrelationId}] MAF meta turn complete: {Summary}", context.CorrelationId, context.ToString());
     }
 
     private bool TryRejectContractBudget(Session session, out string message)

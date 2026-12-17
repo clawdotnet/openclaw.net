@@ -169,7 +169,8 @@ internal static partial class AdminEndpoints
             // Use the resolved wsPath (not startup.WorkspacePath which may be null when
             // workspace is configured via Tooling.WorkspaceRoot rather than the env var).
             var logger = ctx.RequestServices.GetRequiredService<ILoggerFactory>().CreateLogger("SkillLoader");
-            var allSkills = OpenClaw.Core.Skills.SkillLoader.LoadAll(startup.Config.Skills, wsPath, logger);
+            var allSkills = OpenClaw.Core.Skills.SkillLoader.LoadAll(startup.Config.Skills, wsPath, logger,
+                pluginSkillDirs: null, allowDeployedConflict: true);
             var target = allSkills.FirstOrDefault(s => string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase));
             if (target is not null && target.Source != OpenClaw.Core.Skills.SkillSource.Workspace)
                 return Results.Json(new SkillMutationResponse { Success = false, Error = $"Skill '{name}' is a built-in skill and cannot be deleted." }, CoreJsonContext.Default.SkillMutationResponse, statusCode: StatusCodes.Status403Forbidden);

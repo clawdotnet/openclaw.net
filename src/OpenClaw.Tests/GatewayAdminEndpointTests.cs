@@ -4006,6 +4006,12 @@ public sealed partial class GatewayAdminEndpointTests
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
         using var response = await harness.Client.SendAsync(request, ct);
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var audit = Assert.Single(harness.Runtime.Operations.OperatorAudit.Query(new OperatorAuditQuery
+        {
+            ActionType = "harness_comparison_import"
+        }));
+        Assert.False(audit.Success);
+        Assert.Equal("lp_test", audit.TargetId);
     }
 
     [Theory]

@@ -78,10 +78,10 @@ internal static partial class AdminEndpoints
                     {
                         return ArchiveFailure(StatusCodes.Status400BadRequest, "The proposed lesson could not be validated.");
                     }
-                    catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or PlatformNotSupportedException ||
+                    catch (Exception ex) when (ex is HarnessAnalyzerUnavailableException or System.ComponentModel.Win32Exception or PlatformNotSupportedException ||
                         ex is OperationCanceledException && !ctx.RequestAborted.IsCancellationRequested)
                     {
-                        return ArchiveFailure(StatusCodes.Status503ServiceUnavailable, "Isolated analyzer unavailable.");
+                        return ArchiveFailure(StatusCodes.Status503ServiceUnavailable, "Isolated analyzer unavailable. Check the configured worker directory and platform support.");
                     }
                 });
             });

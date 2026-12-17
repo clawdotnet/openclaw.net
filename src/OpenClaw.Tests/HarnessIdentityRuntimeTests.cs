@@ -10,6 +10,7 @@ using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Memory;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
+using OpenClaw.Core.Services;
 using OpenClaw.Core.Skills;
 using OpenClaw.MicrosoftAgentFrameworkAdapter;
 using Xunit;
@@ -23,6 +24,124 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
     private readonly ToolAuditLog _audit = new(null);
     private readonly RecordingSink _sink = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenSavedSamplingDefaultsChange_ShouldKeepStartupOptionsUntilRestart(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test", MaxTokens = 900, Temperature = 0.3f };
+        var provider = new Provider
+        {
+            OnCall = (_, options) =>
+            {
+                Assert.Equal(900, options.MaxOutputTokens);
+                Assert.Equal(0.3f, options.Temperature);
+                return Task.CompletedTask;
+            }
+        };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, llm: llm);
+        var snapshotId = runtime.CurrentHarnessSnapshotId;
+        llm.MaxTokens = 1600;
+        llm.Temperature = 0.7f;
+        var session = NewSession();
+
+        Assert.Equal("done", await runtime.RunAsync(session, "check sampling", Ct));
+        var attribution = Assert.Single(session.HarnessTurnAttributions!);
+        Assert.Equal(HarnessTurnAttributionStatuses.Stable, attribution.Status);
+        Assert.Equal(snapshotId, attribution.HarnessSnapshotId);
+        Assert.NotEqual(snapshotId, CreateRuntime(services, new Provider(), maf, enabled: true, llm: llm).CurrentHarnessSnapshotId);
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Run_WhenContractRejectsAtEntry_ShouldNotCreateAnAttribution(bool maf, bool streaming)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var provider = new Provider { OnCall = (_, _) => throw new InvalidOperationException("A rejected turn cannot call the model.") };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, isContractBudgetSpent: _ => true);
+        var session = NewSession();
+        session.ContractPolicy = new ContractPolicy { Id = "spent-contract" };
+
+        if (streaming)
+        {
+            await foreach (var _ in runtime.RunStreamingAsync(session, "no remaining budget", Ct)) { }
+        }
+        else
+        {
+            Assert.Contains("budget", await runtime.RunAsync(session, "no remaining budget", Ct), StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Empty(session.HarnessTurnAttributions ?? []);
+        Assert.Empty(session.History);
+        Assert.Empty(_usage.RecentTurns(session.Id));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Run_WhenSessionTokenBudgetIsSpentAtEntry_ShouldNotCreateAnAttribution(bool maf, bool streaming)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var provider = new Provider { OnCall = (_, _) => throw new InvalidOperationException("A rejected turn cannot call the model.") };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, sessionTokenBudget: 10);
+        var session = NewSession();
+        session.AddTokenUsage(10, 0);
+
+        if (streaming)
+        {
+            await foreach (var _ in runtime.RunStreamingAsync(session, "no remaining tokens", Ct)) { }
+        }
+        else
+        {
+            Assert.Contains("token limit", await runtime.RunAsync(session, "no remaining tokens", Ct), StringComparison.OrdinalIgnoreCase);
+        }
+
+        Assert.Empty(session.HarnessTurnAttributions ?? []);
+        Assert.Empty(_usage.RecentTurns(session.Id));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenGoalContinuesAfterAToolCall_ShouldKeepTheRecordedToolCall(bool maf)
+    {
+        var goals = new InMemoryGoalService(NullLogger<InMemoryGoalService>.Instance);
+        using var services = new ServiceCollection().AddSingleton<IGoalService>(goals).BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider { RequestTool = true }, maf, enabled: true);
+        var session = new Session { Id = "goal-session", ChannelId = "cli", SenderId = "test" };
+        goals.CreateGoal(session.Id, "finish the lookup", 50_000, 0);
+
+        await runtime.RunAsync(session, "look it up", Ct);
+
+        var recorded = session.History.Where(turn => turn.Content == "[tool_use]").SelectMany(turn => turn.ToolCalls ?? []);
+        Assert.Equal("identity_lookup", Assert.Single(recorded).ToolName);
+    }
+
+    [Fact]
+    public void Begin_WhenGenerationChangesAfterPlanLookup_ShouldRetainObservedSnapshotAndMarkMixed()
+    {
+        var capture = new HarnessIdentityCapture(_sink, NullLogger.Instance, captureEvidence: false);
+        var session = NewSession();
+        var first = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "1").Build();
+        var later = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("revision", "2").Build();
+        capture.Update(static () => { }, () => first);
+        var observed = capture.ObserveGeneration();
+        Assert.Null(session.HarnessTurnAttributions);
+
+        capture.Update(static () => { }, () => later);
+        using (capture.Begin(session, "meta", Ct, observedGeneration: observed)) { }
+
+        var attribution = Assert.Single(session.HarnessTurnAttributions!);
+        Assert.Equal(first.Id, attribution.HarnessSnapshotId);
+        Assert.Equal(HarnessTurnAttributionStatuses.Mixed, attribution.Status);
+    }
 
     [Theory]
     [InlineData(false, false)]
@@ -206,7 +325,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(compaction.TurnId, session.History[0].HarnessTurnId);
         Assert.Equal(parent.TurnId, session.History[^1].HarnessTurnId);
         var summary = Assert.Single(_usage.RecentHarnessTurns(session.Id), entry => entry.HarnessTurnId == compaction.TurnId);
-        Assert.Empty(summary.HarnessExposure!.Tools);
+        Assert.Empty(summary.HarnessExposure!.Tools!);
         Assert.Empty(summary.HarnessExposure.VisibleSkillIds!);
     }
 
@@ -320,7 +439,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
         {
             var exposure = Assert.IsType<HarnessCallExposure>(record.HarnessExposure);
-            var tool = Assert.Single(exposure.Tools);
+            var tool = Assert.Single(exposure.Tools!);
             Assert.Equal(HarnessCallExposure.Digest("identity_lookup"), tool.NameSha256);
             Assert.Equal(HarnessCallExposure.Digest("initial declaration"), tool.DescriptionSha256);
             Assert.Equal(HarnessCallExposure.Digest(new TestTool("initial").ParameterSchema), tool.ParametersSha256);
@@ -356,6 +475,32 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(enabled, usage.HarnessTurnId is not null);
         Assert.Equal(6, session.GetTotalTokens());
         Assert.Equal(4, Assert.Single(_usage.Snapshot()).InputTokens);
+    }
+
+    [Theory]
+    [InlineData(false, "missing.txt", "failure")]
+    [InlineData(true, "missing.txt", "failure")]
+    [InlineData(false, "denied.txt", "denied")]
+    [InlineData(false, "present.txt", null)]
+    [InlineData(true, "present.txt", null)]
+    public async Task Run_WhenReadReturnsErrorText_ShouldAuditTheReportedOutcome(bool maf, string file, string? expected)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var allowed = Directory.CreateDirectory(Path.Join(_storage, "allowed")).FullName;
+        await File.WriteAllTextAsync(Path.Join(allowed, "present.txt"), "Error: this is file content.", Ct);
+        var path = Path.Join(file == "denied.txt" ? _storage : allowed, file);
+        var provider = new Provider
+        {
+            RequestTool = true, ToolName = "read_file", Arguments = new Dictionary<string, object?> { ["path"] = path }
+        };
+        var runtime = CreateRuntime(services, provider, maf, enabled: true,
+            tools: [new OpenClaw.Agent.Tools.FileReadTool(new ToolingConfig { AllowedReadRoots = [allowed] })]);
+
+        await runtime.RunAsync(NewSession(), "read it", Ct);
+
+        var audit = Assert.Single(_audit.SnapshotRecent(10));
+        Assert.Equal(expected, audit.ReportedOutcome);
+        Assert.False(audit.Failed);
     }
 
     [Theory]
@@ -421,8 +566,8 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.Equal(first.HarnessSnapshotId, second.HarnessSnapshotId);
         var visible = Assert.IsType<HarnessCallExposure>(first.HarnessExposure);
         var empty = Assert.IsType<HarnessCallExposure>(second.HarnessExposure);
-        Assert.Single(visible.Tools);
-        Assert.Empty(empty.Tools);
+        Assert.Single(visible.Tools!);
+        Assert.Empty(empty.Tools!);
         Assert.NotEqual(visible.ToolsetSha256, empty.ToolsetSha256);
         Assert.Equal(HarnessCallExposure.Digest(skill.Name), Assert.Single(visible.VisibleSkillIds!));
         Assert.Equal(HarnessCallExposure.Digest(streaming ? "stream-model" : "reported-model"), visible.ReportedModelSha256);
@@ -434,13 +579,15 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
 
     private IAgentRuntime CreateRuntime(IServiceProvider services, Provider provider, bool maf, bool enabled,
         bool observeUsage = false, bool compact = false, string? skillWorkspace = null, IReadOnlyList<ITool>? tools = null,
-        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, SkillsConfig? skillsConfig = null)
+        IReadOnlyList<SkillDefinition>? initialSkills = null, bool evidence = false, LlmProviderConfig? llm = null,
+        Func<Session, bool>? isContractBudgetSpent = null, long sessionTokenBudget = 0, SkillsConfig? skillsConfig = null)
     {
         var client = Substitute.For<IChatClient>();
         var memory = new FileMemoryStore(_storage, 4);
         var config = new GatewayConfig
         {
-            Llm = new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
+            SessionTokenBudget = sessionTokenBudget,
+            Llm = llm ?? new LlmProviderConfig { Provider = "offline", Model = "identity-test" },
             Learning = new LearningConfig { HarnessIdentityEnabled = enabled, HarnessEvidenceArchiveEnabled = evidence },
             Memory = new MemoryConfig
             {
@@ -458,7 +605,9 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             return new AgentRuntime(client, tools, memory, config.Llm, maxHistoryTurns: 20, providerUsage: _usage,
                 llmExecutionService: provider, toolAuditLog: _audit, harnessSnapshotSink: enabled ? _sink : null,
                 turnTokenUsageObserver: usageObserver, skills: skills, skillsConfig: config.Skills, skillWorkspacePath: skillWorkspace,
-                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config);
+                enableCompaction: compact, compactionThreshold: 4, compactionKeepRecent: 2, gatewayConfig: config,
+                isContractTokenBudgetExceeded: isContractBudgetSpent, sessionTokenBudget: sessionTokenBudget,
+                goalService: services.GetService<IGoalService>());
         }
 
         var options = Options.Create(new MafOptions { EnableStreaming = true });
@@ -486,6 +635,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             ApprovalRequiredTools = [],
             ToolAuditLog = _audit,
             TurnTokenUsageObserver = usageObserver,
+            IsContractTokenBudgetExceeded = isContractBudgetSpent,
             HarnessSnapshotSink = enabled ? _sink : null
         });
     }

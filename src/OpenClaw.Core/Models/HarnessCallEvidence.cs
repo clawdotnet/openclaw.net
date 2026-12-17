@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace OpenClaw.Core.Models;
 
@@ -7,7 +8,15 @@ namespace OpenClaw.Core.Models;
 public sealed record HarnessAdvertisedTool(string NameSha256, string DescriptionSha256,
     string? ParametersSha256, string? ReturnSha256);
 
-public sealed record HarnessCallExposure(string ToolsetSha256, HarnessAdvertisedTool[] Tools,
+/// <summary>One advertised tool list. Usage records refer to it by digest, so that it is stored once.</summary>
+public sealed record HarnessToolset(string ToolsetSha256, HarnessAdvertisedTool[] Tools)
+{
+    internal bool IsValid() => HarnessCallExposure.AreValid(Tools) && ToolsetSha256 == HarnessCallExposure.ToolsetDigest(Tools);
+}
+
+/// <param name="Tools">Present in memory only. Stored records keep the digest and leave the list to <see cref="HarnessToolset"/>.</param>
+public sealed record HarnessCallExposure(string ToolsetSha256,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] HarnessAdvertisedTool[]? Tools,
     IReadOnlyList<string>? VisibleSkillIds, string? ReportedModelSha256)
 {
     public const int MaxEntries = 256;
@@ -29,13 +38,16 @@ public sealed record HarnessCallExposure(string ToolsetSha256, HarnessAdvertised
     internal static bool IsDigest(string? value) =>
         value is { Length: 64 } && value.All(char.IsAsciiHexDigitLower);
 
-    internal bool IsValid() =>
-        Tools is { Length: <= MaxEntries } && Tools.All(t => t is not null &&
+    internal static bool AreValid(HarnessAdvertisedTool[]? tools) =>
+        tools is { Length: <= MaxEntries } && tools.All(t => t is not null &&
             IsDigest(t.NameSha256) && IsDigest(t.DescriptionSha256) &&
             (t.ParametersSha256 is null || IsDigest(t.ParametersSha256)) &&
-            (t.ReturnSha256 is null || IsDigest(t.ReturnSha256))) &&
+            (t.ReturnSha256 is null || IsDigest(t.ReturnSha256)));
+
+    internal bool IsValid() =>
+        (Tools is null ? IsDigest(ToolsetSha256) : AreValid(Tools) && ToolsetSha256 == ToolsetDigest(Tools)) &&
         (VisibleSkillIds is null || VisibleSkillIds.Count <= MaxEntries && VisibleSkillIds.All(IsDigest)) &&
-        (ReportedModelSha256 is null || IsDigest(ReportedModelSha256)) && ToolsetSha256 == ToolsetDigest(Tools);
+        (ReportedModelSha256 is null || IsDigest(ReportedModelSha256));
 }
 
 public sealed record HarnessToolEvidence(string? DataCoverage = null, string? SkillId = null,

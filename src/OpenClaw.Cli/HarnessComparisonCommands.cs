@@ -21,16 +21,18 @@ internal static class HarnessComparisonCommands
 
     internal static async Task<int> RunAsync(string command, string[] args, TextWriter output, TextWriter error)
     {
+        var recovery = command == "recovery-accept";
+        var spent = false;
         try
         {
             var recall = command.StartsWith("recall-", StringComparison.Ordinal);
-            var recovery = command == "recovery-accept";
             var parsed = CliArgs.Parse(args);
-            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key =>
-                key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
-                (recall ? key is not ("--slice" or "--worker") :
-                    recovery ? key is not ("--mode" or "--output" or "--slice" or "--search-report") :
-                    key is not ("--mode" or "--output"))))
+            if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key => command == "comparison-manifest"
+                ? key != "--spec"
+                : key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
+                    (recall ? key is not ("--slice" or "--worker") :
+                        recovery ? key is not ("--mode" or "--output" or "--slice" or "--search-report") :
+                        key is not ("--mode" or "--output"))))
                 throw new InvalidDataException("Unknown or duplicate comparison option.");
             var json = HarnessExperimentJsonContext.Default;
             var spec = Read(parsed.GetOption("--spec"), json.HarnessEvaluationSpec);
@@ -57,6 +59,13 @@ internal static class HarnessComparisonCommands
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
                 throw new InvalidDataException("A live model spec requires explicit --mode live and vice versa.");
 
+            var destination = parsed.GetOption("--output");
+            if (destination is not null && (File.Exists(destination) || Directory.Exists(destination) ||
+                !Directory.Exists(Path.GetDirectoryName(Path.GetFullPath(destination)))))
+            {
+                throw new InvalidDataException("The output must be a new file in an existing directory.");
+            }
+
             using var signer = parsed.GetOption("--signing-key") is { } path ? ReadKey(path) : null;
             using var provider = spec.LiveModel is null ? null : OpenProvider(spec.LiveModel);
             using var stop = new CancellationTokenSource();
@@ -68,9 +77,8 @@ internal static class HarnessComparisonCommands
 
             var experiment = new HarnessExperiment(baseline, proposal, spec);
             HarnessComparisonEnvelope envelope;
-            if (recovery && (signer is null || provider is null || parsed.GetOption("--slice") is null ||
-                parsed.GetOption("--output") is { } existing && File.Exists(existing)))
-                throw new InvalidDataException("Recovery acceptance needs --mode live, --signing-key, --slice and a new output path.");
+            if (recovery && (signer is null || provider is null || parsed.GetOption("--slice") is null))
+                throw new InvalidDataException("Recovery acceptance needs --mode live, --signing-key and --slice.");
             Console.CancelKeyPress += Cancel;
             try
             {
@@ -78,10 +86,10 @@ internal static class HarnessComparisonCommands
                 {
                     var search = Read(parsed.GetOption("--search-report"), StrictJson.HarnessComparisonEnvelope);
                     var accepted = await RecoveryEvaluation.AcceptAsync(experiment, search, parsed.GetOption("--slice")!,
-                        signer!, provider!, stop.Token);
+                        signer!, provider!, stop.Token, () => spent = true);
                     if (accepted is null)
                     {
-                        error.WriteLine("Recovery holdout declined. No application evidence issued.");
+                        error.WriteLine("Recovery holdout declined. No application evidence issued." + Holdout());
                         return 1;
                     }
                     envelope = accepted;
@@ -96,11 +104,20 @@ internal static class HarnessComparisonCommands
 
             var report = envelope.Report;
             var payload = JsonSerializer.Serialize(envelope, CoreJsonContext.Default.HarnessComparisonEnvelope);
-            if (parsed.GetOption("--output") is { } destination)
+            if (destination is not null)
             {
-                await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                await using var writer = new StreamWriter(stream);
-                await writer.WriteLineAsync(payload);
+                try
+                {
+                    await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                    await using var writer = new StreamWriter(stream);
+                    await writer.WriteLineAsync(payload);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    error.WriteLine("Could not write the output file. The completed report follows on stdout.");
+                    output.WriteLine(payload);
+                    return 2;
+                }
             }
             else
                 output.WriteLine(payload);
@@ -109,19 +126,24 @@ internal static class HarnessComparisonCommands
         }
         catch (OperationCanceledException)
         {
-            error.WriteLine("Comparison cancelled or timed out. No evidence issued.");
+            error.WriteLine("Comparison cancelled or timed out. No evidence issued." + Holdout());
             return 1;
         }
         catch (InvalidDataException ex)
         {
-            error.WriteLine(command == "recovery-accept" ? "Recovery acceptance failed. Check the search, private slice and evaluator inputs." : ex.Message);
+            // Evaluator messages are fixed text. They never contain private prompts, answers or labels.
+            error.WriteLine(ex.Message + Holdout());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException or
             CryptographicException or InvalidOperationException or FormatException)
         {
-            error.WriteLine("Unable to read comparison inputs, sign report or create output. Check options and file formats.");
+            error.WriteLine("Unable to read comparison inputs, sign report or create output. Check options and file formats." + Holdout());
         }
         return 2;
+
+        string Holdout() => !recovery ? "" : spent
+            ? " The holdout was spent. Use a new proposal and new tasks for another attempt."
+            : " The holdout was not spent.";
     }
 
     private static async Task<int> RecallAsync(string phase, CliArgs options, HarnessExperiment experiment,
@@ -141,7 +163,7 @@ internal static class HarnessComparisonCommands
         Console.CancelKeyPress += Cancel;
         try
         {
-            using var key = ReadKey(path);
+            using var key = ReadKey(path, requirePrivate: phase != "verify");
             if (phase == "authorize")
             {
                 var request = await RecallEvaluation.AuthorizeAsync(experiment, slice, distribution, key, stop.Token);
@@ -182,15 +204,22 @@ internal static class HarnessComparisonCommands
         return JsonSerializer.Deserialize(stream, type) ?? throw new InvalidDataException("Missing comparison input.");
     }
 
-    private static ECDsa ReadKey(string path)
+    private static ECDsa ReadKey(string path, bool requirePrivate = true)
     {
         var key = ECDsa.Create();
         try
         {
             key.ImportFromPem(File.ReadAllText(path));
-            if (key.KeySize != 256)
-                throw new InvalidDataException("Use an ECDSA P-256 private key.");
+            if (key.ExportParameters(false).Curve.Oid.Value != ECCurve.NamedCurves.nistP256.Oid.Value)
+                throw new InvalidDataException(requirePrivate ? "Use an ECDSA P-256 private key." : "Use an ECDSA P-256 key.");
+            if (requirePrivate)
+                _ = key.SignData(ReadOnlySpan<byte>.Empty, HashAlgorithmName.SHA256);
             return key;
+        }
+        catch (CryptographicException ex)
+        {
+            key.Dispose();
+            throw new InvalidDataException(requirePrivate ? "Use an ECDSA P-256 private key." : "Use an ECDSA P-256 key.", ex);
         }
         catch
         {

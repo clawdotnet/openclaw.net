@@ -30,9 +30,9 @@ public sealed class HarnessCallEvidenceTests
         Assert.NotEqual(original.ToolsetSha256, Capture(second, first).ToolsetSha256);
         var modified = Capture(changed, second);
         Assert.NotEqual(original.ToolsetSha256, modified.ToolsetSha256);
-        Assert.Equal(original.Tools[0].DescriptionSha256, modified.Tools[0].DescriptionSha256);
-        Assert.NotEqual(original.Tools[0].ParametersSha256, modified.Tools[0].ParametersSha256);
-        Assert.NotNull(original.Tools[0].ReturnSha256);
+        Assert.Equal(original.Tools![0].DescriptionSha256, modified.Tools![0].DescriptionSha256);
+        Assert.NotEqual(original.Tools![0].ParametersSha256, modified.Tools![0].ParametersSha256);
+        Assert.NotNull(original.Tools![0].ReturnSha256);
         Assert.Null(original.ReportedModelSha256);
         Assert.Null(HarnessCallCapture.Capture(context, new ChatOptions
         {
