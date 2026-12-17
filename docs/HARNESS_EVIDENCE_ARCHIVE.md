@@ -59,6 +59,8 @@ With capture enabled, built-in `read_file` and `web_fetch` can attach a `readOpe
 
 A failure or timeout can show the audit number of a later **complete** read for the same operation after another model call. Parallel calls, unrelated successes, partial or unknown coverage and legacy events without a link cannot establish recovery. A denial interrupts matching for that operation, or for that tool when the operation is unknown. `web_search` and `load_skill` appear without retry links. Recovery describes the read only. Check answer quality independently.
 
+Some denials, such as an operator rejecting a read at its approval prompt, appear only in history. Without an audit ordinal, the comparison and analyzer cannot place that denial safely and reject the timeline, even if the archive is otherwise complete.
+
 ## Storage
 
 The private archive is stored at `Memory.StoragePath/harness-archive/` outside Gateway static-file roots. The store keeps up to 200 runs for 30 days with a 4 MiB serialized trace limit and up to 64 outcome labels per run (1 MiB serialized). Manifest, trace, and outcomes expire together. The Gateway prunes expired runs hourly and before new captures. It keeps pruning an existing archive after capture is disabled, as long as the same storage path remains configured. Archive directories and files use owner-only modes on Unix. On Windows, provision a private inherited ACL on the application data directory.
