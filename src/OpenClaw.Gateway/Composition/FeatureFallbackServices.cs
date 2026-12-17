@@ -57,7 +57,12 @@ internal static class FeatureFallbackServices
                services.GetService<IUserProfileStore>() ?? fallbackFeatureStore,
                services.GetService<IAutomationStore>() ?? fallbackFeatureStore,
                ResolveSessionSearchStore(services),
-               NullLogger<LearningService>.Instance);
+               NullLogger<LearningService>.Instance,
+               candidateValidation: new HarnessCandidateValidationService(
+                   startup.Config,
+                   services.GetRequiredService<IMemoryStore>(),
+                   services.GetService<IHarnessSnapshotStore>(),
+                   services.GetService<IRedactionPipeline>()));
 
     public static HarnessContractService ResolveHarnessContractService(
         GatewayStartupContext startup,
