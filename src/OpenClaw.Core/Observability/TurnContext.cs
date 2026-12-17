@@ -40,6 +40,22 @@ public sealed class TurnContext
             HarnessVisibleSkillIds = Array.AsReadOnly(ids);
     }
 
+    private byte[]? _readKey;
+
+    // Keep the random key and resource within this turn. No cross-turn resource fingerprint is persisted.
+    internal Models.HarnessReadOperation? IdentifyRead(string tool, string resource)
+    {
+        var call = Volatile.Read(ref _harnessUsageCount);
+        if (!HarnessEvidenceEnabled || call == 0)
+            return null;
+
+        var key = LazyInitializer.EnsureInitialized(ref _readKey, static () =>
+            System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var digest = System.Security.Cryptography.HMACSHA256.HashData(key,
+            System.Text.Encoding.UTF8.GetBytes(tool + "\0" + resource));
+        return new(Convert.ToHexStringLower(digest.AsSpan(0, 16)), call);
+    }
+
     private int _harnessUsageCount;
     private int _harnessHistoryCount;
     private int _harnessAuditCount;

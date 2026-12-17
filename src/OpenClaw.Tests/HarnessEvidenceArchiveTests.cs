@@ -41,7 +41,8 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
             audit.Record(Audit(snapshot.Id, TurnId, InvocationId) with
             {
                 ToolName = "read_file",
-                HarnessResult = new(malformed ? "/private/output" : "partial")
+                HarnessResult = new(malformed ? "/private/output" : "partial"),
+                ReadOperation = new(malformed ? "/private/url" : new string('f', 32), 1)
             });
 
         using var empty = new ToolAuditLog(null);
@@ -54,7 +55,9 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
             Assert.Null(run.Trace.Toolsets);
         else
             Assert.Equal(digest, Assert.Single(Assert.Single(run.Trace.Toolsets!).Tools).NameSha256);
-        Assert.Equal(malformed ? null : "partial", Assert.Single(run.Trace.ToolAudits).HarnessResult?.DataCoverage);
+        var archivedAudit = Assert.Single(run.Trace.ToolAudits);
+        Assert.Equal(malformed ? null : "partial", archivedAudit.HarnessResult?.DataCoverage);
+        Assert.Equal(malformed ? null : new HarnessReadOperation(new string('f', 32), 1), archivedAudit.ReadOperation);
         Assert.DoesNotContain("/private/", JsonSerializer.Serialize(run, CoreJsonContext.Default.HarnessEvidenceRun));
         Assert.Equal(HarnessEvidenceOutcomeKinds.Unknown, Assert.Single(run.Outcomes).Kind);
     }

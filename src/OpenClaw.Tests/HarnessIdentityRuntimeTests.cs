@@ -493,13 +493,14 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         {
             RequestTool = true, ToolName = "read_file", Arguments = new Dictionary<string, object?> { ["path"] = path }
         };
-        var runtime = CreateRuntime(services, provider, maf, enabled: true,
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, evidence: true,
             tools: [new OpenClaw.Agent.Tools.FileReadTool(new ToolingConfig { AllowedReadRoots = [allowed] })]);
 
         await runtime.RunAsync(NewSession(), "read it", Ct);
 
         var audit = Assert.Single(_audit.SnapshotRecent(10));
         Assert.Equal(expected, audit.ReportedOutcome);
+        Assert.Equal(1, audit.ReadOperation?.CallOrdinal);
         Assert.False(audit.Failed);
     }
 

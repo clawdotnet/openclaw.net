@@ -102,34 +102,10 @@ internal sealed class HarnessLessonService(
             var run = await archive.ReadAsync(manifest.Id, ct);
             if (run is null || run.Manifest.TraceSha256 != manifest.TraceSha256 || !run.Manifest.EvidenceComplete ||
                 run.Manifest.HarnessSnapshotId != snapshotId || run.Manifest.SessionId != scope.SessionId ||
-                run.Manifest.TurnId != manifest.TurnId || !run.Trace.Turns.Any(t => t.TurnId == manifest.TurnId &&
-                    t.Status == HarnessTurnAttributionStatuses.Stable && t.HarnessSnapshotId == snapshotId &&
-                    t.Evidence is { CancellationObserved: false }))
+                run.Manifest.TurnId != manifest.TurnId ||
+                HarnessReadTimeline.Project(run, traces.Count, snapshot) is not { } trace)
                 throw Conflict();
-
-            var events = new List<DiagnosisEvent>();
-            var calls = run.Trace.History.Where(h => h.Turn.HarnessTurnId == manifest.TurnId)
-                .SelectMany(h => h.Turn.ToolCalls ?? []).ToArray();
-            foreach (var audit in run.Trace.ToolAudits.Where(a => a.TurnId == manifest.TurnId))
-            {
-                if (!HarnessDiagnosis.Supported(audit.ToolName))
-                    continue;
-                // A refused read is neither a recoverable failure nor a successful read.
-                if (audit.ReportedOutcome == ToolReadReport.Denied || audit.Failed && calls.Any(c =>
-                        c.HarnessInvocationId == audit.InvocationId && c.HarnessTurnId == manifest.TurnId &&
-                        c.ToolName == audit.ToolName && c.ResultStatus == ToolResultStatuses.Blocked))
-                    continue;
-                if (events.Count >= 128 || audit.AuditOrdinal is null || audit.HarnessSnapshotId != snapshotId ||
-                    !snapshot.Inputs.Any(i => i.Kind == HarnessSnapshotInputKinds.Tool && i.Name == audit.ToolName) ||
-                    !calls.Any(c => c.HarnessInvocationId == audit.InvocationId && c.HarnessAuditOrdinal == audit.AuditOrdinal &&
-                        c.HarnessTurnId == manifest.TurnId && c.HarnessSnapshotId == snapshotId && c.ToolName == audit.ToolName &&
-                        c.ResultStatus == (audit.Failed ? ToolResultStatuses.Failed : ToolResultStatuses.Completed) &&
-                        (c.FailureCode == ToolFailureCodes.Timeout) == audit.TimedOut))
-                    throw Conflict();
-                events.Add(new(audit.ToolName, audit.TimedOut ? "timeout" : audit.Failed ? "failure" :
-                    audit.ReportedOutcome ?? "completed"));
-            }
-            traces.Add(new(traces.Count, events.ToArray()));
+            traces.Add(trace);
         }
         return (new(snapshotId, specId, scope.ScenarioId, traces.ToArray()), manifests);
     }

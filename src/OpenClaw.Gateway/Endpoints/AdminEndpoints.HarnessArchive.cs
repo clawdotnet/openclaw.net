@@ -44,6 +44,26 @@ internal static partial class AdminEndpoints
             });
         });
 
+        app.MapGet("/admin/harness/archive/{id}/compare/{otherId}", async (HttpContext ctx, string id, string otherId) =>
+        {
+            var auth = AuthorizeOperator(ctx, startup, browserSessions, operations, requireCsrf: false, endpointScope: scope);
+            if (auth.Failure is not null)
+                return auth.Failure;
+            if (!HarnessEvidenceArchiveStore.IsId(id) || !HarnessEvidenceArchiveStore.IsId(otherId) || id == otherId)
+                return ArchiveFailure(StatusCodes.Status400BadRequest, "Choose two distinct archive runs.");
+
+            return await ExecuteArchiveRequestAsync(ctx, async () =>
+            {
+                if (await store.ReadAsync(id, ctx.RequestAborted) is not { } left ||
+                    await store.ReadAsync(otherId, ctx.RequestAborted) is not { } right)
+                    return ArchiveFailure(StatusCodes.Status404NotFound, "Archive run is unavailable or expired.");
+                var comparison = HarnessReadTimeline.Compare(left, right);
+                return comparison is null
+                    ? ArchiveFailure(StatusCodes.Status409Conflict, "Choose complete turns from the same session and snapshot.")
+                    : Results.Json(comparison, CoreJsonContext.Default.HarnessReadComparison);
+            });
+        });
+
         if (startup.Config.Learning.HarnessAnalyzerEnabled)
         {
             app.MapPost("/admin/harness/archive/analyze", async (HttpContext ctx) =>

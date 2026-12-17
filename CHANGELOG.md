@@ -6,6 +6,8 @@ All notable changes to this project are tracked in this file.
 
 ### Harness evaluation
 
+- Compare [read timelines](docs/HARNESS_EVIDENCE_ARCHIVE.md#compare-read-timelines) and distinguish linked retries from unrelated successes in lesson diagnosis. Republish the analyzer and reanalyze older lessons for the new rule.
+
 - Record [per-call tool and skill exposure](docs/HARNESS_EVIDENCE_ARCHIVE.md#per-call-evidence), loaded skill versions and built-in read coverage when the harness evidence archive is enabled.
 
 - Add [read recovery evaluation](docs/HARNESS_RECOVERY.md) with synthetic faults, paired live search and single-use holdout acceptance.
