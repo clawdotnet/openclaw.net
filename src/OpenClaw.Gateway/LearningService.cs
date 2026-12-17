@@ -1846,8 +1846,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
 
     internal async Task<bool> MatchesLessonAsync(HarnessComparisonReport report, HarnessLesson lesson, CancellationToken ct)
         => report.Recovery is null || _candidateValidation is not null &&
-            HarnessLessonService.MatchesBase(report, lesson, await _candidateValidation.LoadSnapshotAsync(report.BaseSnapshotId, ct),
-                _candidateValidation.ConfiguredProvider);
+            HarnessLessonService.MatchesBase(report, lesson, await _candidateValidation.LoadSnapshotAsync(report.BaseSnapshotId, ct));
 
     internal async Task LinkLessonExperimentAsync(string id, HarnessComparisonEnvelope signed, CancellationToken ct)
     {

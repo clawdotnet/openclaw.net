@@ -153,17 +153,14 @@ internal sealed class HarnessLessonService(
             [], []);
     }
 
-    internal static bool MatchesBase(HarnessComparisonReport report, HarnessLesson lesson, HarnessSnapshot? snapshot,
-        string? configuredProvider)
+    internal static bool MatchesBase(HarnessComparisonReport report, HarnessLesson lesson, HarnessSnapshot? snapshot)
     {
         if (report.Recovery is not { } proof)
             return true;
         var row = report.Scenarios.Single(p => p.ScenarioId == proof.ScenarioId);
         return snapshot is not null && snapshot.Runtime == proof.Runtime && snapshot.Id == report.BaseSnapshotId &&
             lesson.ScenarioId == proof.ScenarioId && lesson.RuleVersion == HarnessDiagnosis.Version &&
-            // Provider names ignore case at startup, and the snapshot hashes the name as configured.
-            string.Equals(configuredProvider, "openai", StringComparison.OrdinalIgnoreCase) &&
-            HarnessCandidateValidationService.ContainsInput(snapshot, HarnessSnapshotInputKinds.Setting, "llm.provider", configuredProvider!) &&
+            HarnessCandidateValidationService.ContainsInput(snapshot, HarnessSnapshotInputKinds.Setting, "llm.provider", "openai") &&
             HarnessCandidateValidationService.ContainsInput(snapshot, HarnessSnapshotInputKinds.Setting, "llm.model", row.Candidate.ActualModel!);
     }
 
@@ -226,7 +223,7 @@ internal sealed class HarnessLessonService(
                 JsonSerializer.Deserialize(raw, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } signed ||
                 bundle.Id != "evb_" + signed.Digest ||
                 !HarnessComparison.Verify(signed, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier) ||
-                !MatchesBase(signed.Report, lesson, snapshot, config.Llm.Provider) ||
+                !MatchesBase(signed.Report, lesson, snapshot) ||
                 !lesson.Experiments.Contains(Summary(signed, lesson)) ||
                 (signed.Report.Recovery?.Holdout is not null) != lesson.SupportingExperimentIds.Contains(signed.Digest) ||
                 signed.Report.Recovery is not null && !HarnessRecoveryGate.Supports(signed.Report, lesson.ScenarioId) ||
