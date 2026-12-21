@@ -219,10 +219,10 @@ internal sealed class HarnessLessonService(
             throw Conflict();
         foreach (var bundle in imports)
         {
-            if (bundle.Items is not [{ RedactedPayload: { } raw }] ||
-                JsonSerializer.Deserialize(raw, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } signed ||
-                bundle.Id != "evb_" + signed.Digest ||
-                !HarnessComparison.Verify(signed, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier) ||
+            // Operators can append items to the bundle. Only the signed report it was created for counts.
+            if (HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report => bundle.Id == "evb_" + report.Digest &&
+                    HarnessComparison.Verify(report, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier))
+                    is not { } signed ||
                 !MatchesBase(signed.Report, lesson, snapshot) ||
                 !lesson.Experiments.Contains(Summary(signed, lesson)) ||
                 (signed.Report.Recovery?.Holdout is not null) != lesson.SupportingExperimentIds.Contains(signed.Digest) ||

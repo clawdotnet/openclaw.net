@@ -1,4 +1,6 @@
 using System.Text.Json;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 using OpenClaw.Agent;
 using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Features;
@@ -302,6 +304,83 @@ public sealed partial class HarnessDeploymentTests
             Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct));
         var staged = await Deployment.ChangeAsync(proposal.Id, accepted, false, runtime, "operator", Ct);
         Assert.Equal(HarnessApplicationStates.Staged, staged.HarnessApplication!.State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActivateAsync_WhenLessonEvidenceHasExtraItems_ShouldKeepLessonApplied(bool addAfterApply)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal);
+        await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        if (!addAfterApply)
+            await AnnotateAsync();
+        await Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct);
+        await Deployment.ActivateAsync(Start(lessons: analyzer), Ct);
+        if (addAfterApply)
+            await AnnotateAsync();
+
+        await Deployment.ActivateAsync(Start(lessons: analyzer), Ct);
+
+        Assert.Equal(HarnessApplicationStates.Applied, (await _learning.GetAsync(proposal.Id, Ct))!.HarnessApplication!.State);
+
+        async Task AnnotateAsync() => Assert.NotNull(await _evidence.AddItemAsync("evb_" + binding.EvaluationDigest,
+            new EvidenceItem { Kind = EvidenceItemKinds.Note, Title = "Additional operator evidence" }, Ct));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ApproveAsync_WhenAnotherProposalWriteIsInFlight_ShouldKeepApproval(bool duplicate)
+    {
+        var runtime = Start();
+        var request = new HarnessEvolutionProposalCreateRequest { Component = "memory", ProposedChange = "Reduce excess output." };
+        var id = (await _learning.CreateHarnessChangeProposalAsync(request, Ct)).Id;
+        var read = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pause = 1;
+        async ValueTask<T> PauseFirst<T>(ValueTask<T> pending)
+        {
+            var result = await pending;
+            if (Interlocked.Exchange(ref pause, 0) == 1)
+            {
+                read.SetResult();
+                await resume.Task.WaitAsync(Ct);
+            }
+            return result;
+        }
+        var store = Substitute.For<ILearningProposalStore>();
+        store.GetProposalAsync(id, Arg.Any<CancellationToken>()).Returns(_ => PauseFirst(_store.GetProposalAsync(id, Ct)));
+        store.ListProposalsAsync(Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(call => PauseFirst(_store.ListProposalsAsync(call.ArgAt<string?>(0), call.ArgAt<string?>(1), Ct)));
+        store.SaveProposalAsync(Arg.Any<LearningProposal>(), Arg.Any<CancellationToken>())
+            .Returns(call => _store.SaveProposalAsync(call.Arg<LearningProposal>(), Ct));
+        var learning = new LearningService(_config.Learning, store, _store, _store, (ISessionSearchStore)_memory,
+            NullLogger<LearningService>.Instance, candidateValidation: _validation);
+
+        async Task WriteAsync()
+        {
+            if (duplicate)
+                await learning.CreateHarnessChangeProposalAsync(request, Ct);
+            else
+                await learning.LinkHarnessGovernanceLedgerAsync(id, "gov_review", Ct);
+        }
+        var write = WriteAsync();
+        await read.Task.WaitAsync(Ct);
+        var approve = learning.ApproveAsync(id, runtime, Ct).AsTask();
+        // Without the lock the approval finishes here, before the older copy is saved.
+        await Task.WhenAny(approve, Task.Delay(TimeSpan.FromMilliseconds(500), Ct));
+        resume.SetResult();
+        await Task.WhenAll(write, approve);
+
+        var saved = (await _store.GetProposalAsync(id, Ct))!;
+        Assert.Equal(LearningProposalStatus.Approved, saved.Status);
+        if (!duplicate)
+            Assert.Contains("gov_review", saved.HarnessEvolution!.RelatedGovernanceLedgerIds);
     }
 
     [Theory]
