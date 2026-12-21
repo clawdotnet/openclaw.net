@@ -4,7 +4,7 @@
 
 - MCP 端点：`https://healthvietnam.com/mcp`（Streamable HTTP）
 - 身份验证：零鉴权只读访问（无需 API 密钥或 OAuth；请在 `Headers` 中设置标准自定义 `User-Agent` 请求头，因为上游 CDN/WAF 会对默认爬虫请求头返回 `403`）
-- 配套资源：`skills/` 下的 `5` 个可安装 `SKILL.md` 技能模块、`16` 个浏览器端隐私计算的 WHO 亚太计算器，以及 15 语言医学指南
+- 配套资源：`skills/` 下的 `5` 个可安装 `SKILL.md` 技能模块、`60` 个浏览器端隐私计算的临床计算器（60/60 均可通过 MCP 调用）、`52` 套循证健康自测问卷，以及 15 语言医学指南
 
 ## 配置
 

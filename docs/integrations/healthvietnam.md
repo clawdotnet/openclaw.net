@@ -4,7 +4,7 @@
 
 - MCP endpoint: `https://healthvietnam.com/mcp` (Streamable HTTP)
 - Authentication: zero-auth read-only access (no API key or OAuth required; send a non-default `User-Agent` header in `Headers` because the upstream CDN/WAF returns `403` to default scraper user-agents)
-- Companion resources: `5` installable `SKILL.md` modules under `skills/`, `16` browser-private WHO Asia-Pacific calculators, and 15-language medical guides
+- Companion resources: `5` installable `SKILL.md` modules under `skills/`, `60` browser-private clinical calculators (60/60 via MCP), `52` interactive health quizzes, and 15-language medical guides
 
 ## Configuration
 
