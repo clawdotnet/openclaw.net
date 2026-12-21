@@ -378,6 +378,44 @@ public sealed partial class HarnessDeploymentTests : IDisposable
         Assert.Equal("Respond in two sentences.", Assert.Single(restored.LoadedSkills).Instructions);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActivateAsync_WhenSkillMetadataCannotBeRead_ShouldBlockAndRunOriginal(bool unreadable)
+    {
+        Assert.SkipWhen(unreadable && (OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess),
+            "Requires Unix file permissions and an unprivileged user.");
+        var dir = Directory.CreateDirectory(Path.Join(_config.Skills.Load.ManagedRoot!, "concise")).FullName;
+        var original = Markdown.Replace("one sentence", "two sentences", StringComparison.Ordinal);
+        await File.WriteAllTextAsync(Path.Join(dir, "SKILL.md"), original, Ct);
+        var hash = LearningService.ComputeDraftHash(original);
+        await _store.SaveProposalAsync(new LearningProposal
+        {
+            Id = "lp_owner", Kind = LearningProposalKind.SkillDraft, Status = LearningProposalStatus.Approved,
+            ManagedSkillPath = dir, SkillName = "concise", DraftContentHash = hash
+        }, Ct);
+        var metadata = Path.Join(dir, ".openclaw-learning.json");
+        await File.WriteAllTextAsync(metadata, System.Text.Json.JsonSerializer.Serialize(new ManagedLearningSkillMetadata
+        {
+            CreatedByProposalId = "lp_owner", SkillName = "concise", OriginalDraftHash = hash
+        }, CoreJsonContext.Default.ManagedLearningSkillMetadata), Ct);
+        var runtime = Start();
+        var (id, binding) = await PrepareAsync(runtime);
+        await _learning.ApproveAsync(id, runtime, Ct);
+        await Deployment.ChangeAsync(id, binding, false, runtime, "operator", Ct);
+        await Deployment.ActivateAsync(Start(), Ct);
+        if (unreadable && !OperatingSystem.IsWindows())
+            File.SetUnixFileMode(metadata, UnixFileMode.None);
+        else
+            await File.WriteAllTextAsync(metadata, "{\"managedBy", Ct);
+
+        var restarted = Start();
+        await Deployment.ActivateAsync(restarted, Ct);
+
+        Assert.Equal("blocked", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+        Assert.Equal("Respond in two sentences.", Assert.Single(restarted.LoadedSkills).Instructions);
+    }
+
     [Fact]
     public async Task ChangeAsync_WhenReviewExpired_ShouldRefuseAndKeepApproved()
     {
