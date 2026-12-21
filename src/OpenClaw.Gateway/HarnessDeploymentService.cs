@@ -356,13 +356,24 @@ internal sealed class HarnessDeploymentService(
         if (!Directory.Exists(directory))
             return null;
 
-        var files = new DirectoryInfo(directory).GetFileSystemInfos();
-        if (files.Length != 2 || files.Any(f => f is not FileInfo file || file.LinkTarget is not null ||
-            file.Length > 128_000 || file.Name is not ("SKILL.md" or ".openclaw-learning.json")))
-            throw new HarnessDeploymentConflictException("Target must be an exclusively learning-managed text skill.");
-        var text = await File.ReadAllTextAsync(Path.Join(directory, "SKILL.md"), ct);
-        var metadata = await File.ReadAllTextAsync(Path.Join(directory, ".openclaw-learning.json"), ct);
-        if (JsonSerializer.Deserialize(metadata, CoreJsonContext.Default.ManagedLearningSkillMetadata) is not
+        string text, metadata;
+        ManagedLearningSkillMetadata? stored;
+        try
+        {
+            var files = new DirectoryInfo(directory).GetFileSystemInfos();
+            if (files.Length != 2 || files.Any(f => f is not FileInfo file || file.LinkTarget is not null ||
+                file.Length > 128_000 || file.Name is not ("SKILL.md" or ".openclaw-learning.json")))
+                throw new HarnessDeploymentConflictException("Target must be an exclusively learning-managed text skill.");
+            text = await File.ReadAllTextAsync(Path.Join(directory, "SKILL.md"), ct);
+            metadata = await File.ReadAllTextAsync(Path.Join(directory, ".openclaw-learning.json"), ct);
+            stored = JsonSerializer.Deserialize(metadata, CoreJsonContext.Default.ManagedLearningSkillMetadata);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            // Startup handles a conflict by running the original harness. Any other exception would stop the Gateway.
+            throw new HarnessDeploymentConflictException("The existing skill files are damaged or cannot be read.");
+        }
+        if (stored is not
                 { ManagedByLearning: true, CreatedByProposalId: { Length: > 0 } owner } info ||
             await learning.GetAsync(owner, ct) is not { Kind: LearningProposalKind.SkillDraft, Status: LearningProposalStatus.Approved } draft ||
             draft.Id != owner || draft.ManagedSkillPath != directory || info.SkillName != draft.SkillName ||
