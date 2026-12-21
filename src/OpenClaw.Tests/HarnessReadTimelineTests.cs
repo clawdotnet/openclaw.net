@@ -93,8 +93,35 @@ public sealed class HarnessReadTimelineTests
         Assert.Null(HarnessDiagnosis.Analyze(new(Snapshot, "spec", "fix", [new(0, denied), new(1, denied)])));
     }
 
+    [Theory]
+    [InlineData("read_file", true)]
+    [InlineData("other_tool", false)]
+    public async Task Project_WhenBlockedCallHasNoAudit_ShouldRejectOnlyForSupportedTools(string tool, bool reject)
+    {
+        using var directory = new TemporaryArchive();
+        using var store = new HarnessEvidenceArchiveStore(directory.Path);
+        var baselineId = await SaveAsync(store);
+        var trialId = await SaveAsync(store, unauditedBlockedTool: tool);
+        var baseline = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(baselineId, Ct));
+        var trial = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(trialId, Ct));
+        Assert.True(trial.Manifest.EvidenceComplete);
+        Assert.Equal(2, HarnessDiagnosis.Timeline(Assert.IsType<DiagnosisTrace>(HarnessReadTimeline.Project(baseline, 0)))[0].RecoveredBy);
+
+        if (reject)
+        {
+            Assert.Null(HarnessReadTimeline.Project(trial, 0));
+            Assert.Null(HarnessReadTimeline.Compare(baseline, trial));
+        }
+        else
+        {
+            var result = Assert.IsType<HarnessReadComparison>(HarnessReadTimeline.Compare(baseline, trial));
+            Assert.Null(result.FirstDifference);
+            Assert.Equal(2, result.Right[0].RecoveredBy);
+        }
+    }
+
     internal static async Task<string> SaveAsync(HarnessEvidenceArchiveStore store, string? snapshot = null,
-        string session = "scope", bool recovered = true, string? reported = null)
+        string session = "scope", bool recovered = true, string? reported = null, string? unauditedBlockedTool = null)
     {
         snapshot ??= Snapshot;
         var turn = Guid.NewGuid().ToString("N");
@@ -125,6 +152,13 @@ public sealed class HarnessReadTimelineTests
                 ProviderId = "test", ModelId = "test", ChannelId = "test", EstimatedInputTokensByComponent = new()
             });
         }
+        if (unauditedBlockedTool is not null)
+            calls.Insert(1, new()
+            {
+                ToolName = unauditedBlockedTool, Arguments = "private-input", Result = "denied",
+                HarnessTurnId = turn, HarnessSnapshotId = snapshot, HarnessInvocationId = Guid.NewGuid().ToString("N"),
+                ResultStatus = ToolResultStatuses.Blocked, FailureCode = ToolFailureCodes.ApprovalRequired, Duration = TimeSpan.Zero
+            });
         var trace = new HarnessEvidenceTrace
         {
             Turns = [new()
@@ -142,6 +176,13 @@ public sealed class HarnessReadTimelineTests
         var manifest = await store.SaveAsync(session, turn, snapshot, [], trace,
             new() { Kind = "unknown", Source = "test", ObservedAtUtc = DateTimeOffset.UtcNow, Provenance = turn }, Ct);
         return manifest!.Id;
+    }
+
+    private sealed class TemporaryArchive : IDisposable
+    {
+        private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory();
+        internal string Path => System.IO.Path.Join(_root.FullName, "archive");
+        public void Dispose() => _root.Delete(recursive: true);
     }
 
     private sealed class TimeoutOnce : HttpMessageHandler

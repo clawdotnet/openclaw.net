@@ -19,12 +19,22 @@ internal static class HarnessReadTimeline
 
         var calls = run.Trace.History.Where(h => h.Turn.HarnessTurnId == turn)
             .SelectMany(h => h.Turn.ToolCalls ?? []).ToLookup(c => c.HarnessInvocationId);
+        var audits = run.Trace.ToolAudits.Where(a => a.TurnId == turn).OrderBy(a => a.AuditOrdinal).ToArray();
+        var auditedIds = audits.Select(a => a.InvocationId).ToHashSet(StringComparer.Ordinal);
+        // Approval and hook denials can be present only in history. History has
+        // no reliable audit position for those calls, so do not infer recovery
+        // across a denial we cannot place in the timeline.
+        if (calls.Any(group => group.Any(call =>
+            call.ResultStatus == ToolResultStatuses.Blocked && HarnessDiagnosis.Supported(call.ToolName) &&
+            (call.HarnessInvocationId is not { } id || !auditedIds.Contains(id)))))
+            return null;
+
         var modelCalls = run.Trace.Usage.Where(u => u.HarnessTurnId == turn && u.HarnessSnapshotId == manifest.HarnessSnapshotId)
             .Select(u => u.HarnessCallOrdinal).ToHashSet();
         var operations = new Dictionary<(string Tool, string Id), int>();
         var events = new List<DiagnosisEvent>();
         var expected = 0;
-        foreach (var audit in run.Trace.ToolAudits.Where(a => a.TurnId == turn).OrderBy(a => a.AuditOrdinal))
+        foreach (var audit in audits)
         {
             if (audit.AuditOrdinal != ++expected)
                 return null;
