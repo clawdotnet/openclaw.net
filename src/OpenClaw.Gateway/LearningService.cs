@@ -187,6 +187,8 @@ internal sealed class LearningService
             Candidate = candidate
         };
 
+        // Hold the lock from the duplicate check through the save, so a concurrent review is not overwritten.
+        using var _ = await LockProposalsAsync(ct);
         var allHarnessProposals = await _proposalStore.ListProposalsAsync(null, LearningProposalKind.HarnessChange, ct);
         var pendingDuplicate = allHarnessProposals.FirstOrDefault(item =>
             string.Equals(item.Status, LearningProposalStatus.Pending, StringComparison.OrdinalIgnoreCase) &&
@@ -320,6 +322,7 @@ internal sealed class LearningService
         if (string.IsNullOrWhiteSpace(proposalId) || string.IsNullOrWhiteSpace(governanceLedgerId))
             return null;
 
+        using var _ = await LockProposalsAsync(ct);
         var proposal = await _proposalStore.GetProposalAsync(proposalId, ct);
         if (proposal is null)
             return null;

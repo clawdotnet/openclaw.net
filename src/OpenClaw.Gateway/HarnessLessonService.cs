@@ -194,10 +194,11 @@ internal sealed class HarnessLessonService(
             throw Conflict();
         foreach (var bundle in imports)
         {
-            if (bundle.Items is not [{ RedactedPayload: { } raw }] ||
-                JsonSerializer.Deserialize(raw, CoreJsonContext.Default.HarnessComparisonEnvelope) is not { } signed ||
-                bundle.Id != "evb_" + signed.Digest || !lesson.SupportingExperimentIds.Contains(signed.Digest, StringComparer.Ordinal) ||
-                !HarnessComparison.Verify(signed, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier) ||
+            // Operators can append items to the bundle. Only the signed report it was created for counts.
+            if (HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report => bundle.Id == "evb_" + report.Digest &&
+                    HarnessComparison.Verify(report, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier))
+                    is not { } signed ||
+                !lesson.SupportingExperimentIds.Contains(signed.Digest, StringComparer.Ordinal) ||
                 !Supports(signed.Report, lesson) ||
                 await ledger.GetAsync("gov_" + signed.Digest, ct) is not { Status: "active", Decision: "approved",
                     ActionType: "harness_comparison_import" } decision ||
