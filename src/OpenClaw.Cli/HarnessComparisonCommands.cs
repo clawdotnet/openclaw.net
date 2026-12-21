@@ -89,7 +89,7 @@ internal static class HarnessComparisonCommands
                 {
                     var diagnostic = await RetentionEvaluation.RunAsync(experiment, budget!, provider!, stop.Token);
                     var result = JsonSerializer.Serialize(diagnostic, json.RetentionReport);
-                    return await WriteAsync(result, diagnostic.Verdict == "retained" ? 0 : 1);
+                    return await WriteAsync(result, diagnostic.Verdict is "retained" or "catalog_regressed" ? 0 : 1);
                 }
                 if (recovery)
                 {

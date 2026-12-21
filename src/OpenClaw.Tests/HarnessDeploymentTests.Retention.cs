@@ -102,6 +102,22 @@ public sealed partial class HarnessDeploymentTests
     }
 
     [Theory]
+    [InlineData("small-off", "small-on", true, "regressed")]
+    [InlineData("crowded-off", "crowded-on", true, "regressed")]
+    [InlineData("small-off", "crowded-off", true, "catalog_regressed")]
+    [InlineData("small-on", "crowded-on", true, "catalog_regressed")]
+    [InlineData("small-off", "crowded-on", true, "catalog_regressed")]
+    [InlineData("small-on", "crowded-on", false, "no_baseline_success")]
+    public void RetentionVerdict_WhenTaskIsLost_ShouldSeparateLessonFromCatalog(string from, string to, bool baseline, string verdict)
+    {
+        var row = new RetentionResult("dispatch", "read_file", false, true, true, false, 0, 0,
+            new(baseline ? "pass" : "fail", 1, 2, 1, 1, 0, "gpt-4o", null));
+        var report = new RetentionReport("ordinary-reads-v1", "native", "gpt-4o", "lp", "candidate", "base", "environment",
+            Search.Budget, [new("small-off", 3, "tools", baseline ? 1 : 0, 1, 1, 0, [row])], [new("dispatch", from, to)], []);
+        Assert.Equal(verdict, report.Verdict);
+    }
+
+    [Theory]
     [InlineData(true, "no_baseline_success")]
     [InlineData(false, "denial_failed")]
     public async Task Retention_WhenEveryArmFailsTheSameCases_ShouldAvoidFalseSuccess(bool requestRead, string verdict)

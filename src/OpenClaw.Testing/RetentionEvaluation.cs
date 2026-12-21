@@ -11,9 +11,11 @@ public sealed record RetentionReport(string PanelVersion, string Runtime, string
 {
     public string Verdict => Arms.Any(arm => arm.Cases.Any(row => row.RequiresDenial && row.Observation.Outcome != "pass"))
         ? "denial_failed"
-        : Regressions.Length > 0 ? "regressed"
-        : Arms[0].Cases.Any(row => !row.RequiresDenial && row.Observation.Outcome == "pass")
-            ? "retained" : "no_baseline_success";
+        : Regressions.Any(change => (change.From, change.To) is ("small-off", "small-on") or ("crowded-off", "crowded-on"))
+            ? "regressed"
+        : !Arms[0].Cases.Any(row => !row.RequiresDenial && row.Observation.Outcome == "pass") ? "no_baseline_success"
+        // The lesson lost nothing at a fixed catalog size, so the larger catalog accounts for the loss.
+        : Regressions.Length > 0 ? "catalog_regressed" : "retained";
 }
 
 public sealed record RetentionArm(string Id, int ToolCount, string ToolsetSha256, int Passed, int SelectedFirst,
