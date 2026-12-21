@@ -1,10 +1,10 @@
 # Health Vietnam
 
-[Health Vietnam](https://healthvietnam.com) is an open-access clinical reference, WHO Asia-Pacific calculator suite, and 15-language healthcare directory ([healthvietnam/healthvietnam.com](https://github.com/healthvietnam/healthvietnam.com), `CC-BY-4.0`). Its public remote MCP server lets an OpenClaw.NET agent search medical guides, look up ICD-10 condition and ATC drug hubs, inspect deterministic clinical calculator methodology, and query Vietnam's healthcare directory without requiring an API key or OAuth flow.
+[Health Vietnam](https://healthvietnam.com) is a third-party medical reference, calculator suite, and multilingual healthcare directory. Its public remote MCP server is documented to provide medical guide searches, condition and drug references, calculator methodology, and healthcare directory queries without an API key or OAuth flow. See the provider's [MCP guide](https://github.com/healthvietnam/healthvietnam.com/blob/main/mcp/README.md) for the current inventory.
 
 - MCP endpoint: `https://healthvietnam.com/mcp` (Streamable HTTP)
-- Authentication: zero-auth read-only access (no API key or OAuth required; send a non-default `User-Agent` header in `Headers` because the upstream CDN/WAF returns `403` to default scraper user-agents)
-- Companion resources: `5` installable `SKILL.md` modules under `skills/`, `60` browser-private clinical calculators (60/60 via MCP), `52` interactive health quizzes, and 15-language medical guides
+- Authentication: the provider documents public access without an API key or OAuth. The example supplies a normal client-identifying `User-Agent` header.
+- Companion resources: the provider also lists installable skills, clinical calculators and health quizzes in its [resource repository](https://github.com/healthvietnam/healthvietnam.com), licensed CC-BY-4.0. Browser-local calculators and remote MCP calls have different data-handling boundaries.
 
 ## Configuration
 
@@ -34,21 +34,25 @@ Health Vietnam is a remote HTTP MCP server, so it registers under `OpenClaw:Plug
 
 ## Tools and safety posture
 
-All 12 exposed MCP tools declare `readOnlyHint: true` (no state mutation or write operations):
+The provider documents 12 tools and reports that they advertise `readOnlyHint: true`:
 
 - Medical knowledge: `search_medical_guides`, `get_medical_knowledge_graph`, `search_medical_hubs`, `list_health_topics`
 - Clinical calculators & methodology: `recommend_clinical_tools`, `calculate_health_metric`, `get_clinical_methodology`, `get_health_quiz_methodology`, `calculate_vn_salary_benefits`
 - Healthcare directory & careers: `search_medical_directory`, `search_healthcare_jobs`, `get_career_knowledge_graph`
 
-After restarting the gateway, OpenClaw.NET discovers these tools and prefixes their agent-visible names with `healthvietnam_` (for example `healthvietnam_search_medical_guides` and `healthvietnam_get_clinical_methodology`). Because every tool is read-only and unauthenticated, `DelegatedCredentials` is not needed and should remain disabled.
+After restarting the gateway, inspect the discovered tool list. For this configuration, OpenClaw.NET prefixes the agent-visible names with `healthvietnam_` (for example `healthvietnam_search_medical_guides` and `healthvietnam_get_clinical_methodology`). Public access does not require `DelegatedCredentials`; keep it disabled.
+
+`readOnlyHint` is a server-supplied annotation, not a write restriction enforced by OpenClaw.NET ([MCP tool specification](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool)). The endpoint can change its tools or behavior. Only connect to servers you trust. Before allowing agents to use these tools, set `OpenClaw:Tooling:RequireToolApproval` to `true` and append the discovered `healthvietnam_` tool names to `OpenClaw:Tooling:ApprovalRequiredTools` without removing existing entries. Use a session that supports approval prompts and review the list again when the server changes.
 
 ## Example prompts
 
 - "Use `healthvietnam_recommend_clinical_tools` to find the WHO Asia-Pacific BMI calculator and summarize its methodology with `healthvietnam_get_clinical_methodology`."
 - "Look up the ICD-10 medical hub for dengue fever using `healthvietnam_search_medical_hubs`."
-- "Search verified public hospitals in Ho Chi Minh City using `healthvietnam_search_medical_directory`."
+- "Search for public hospitals in Ho Chi Minh City using `healthvietnam_search_medical_directory`."
 
 ## Limitations
 
 - Keep `DelegatedCredentials` disabled (the default): delegation replaces static headers, whereas this endpoint only expects a standard HTTP `User-Agent` header.
-- Do not pass patient names, national IDs, or sensitive PHI in MCP tool queries.
+- Tool arguments are sent to the third-party server. For ordinary session calls, OpenClaw.NET also sends `userId` (the authenticated user ID, or the sender ID if unauthenticated) and `sessionId` in MCP `_meta`, including when credential delegation is disabled. Assess the privacy implications of sending these identifiers before enabling the server.
+- Use public information and synthetic, non-identifying examples only. Do not submit patient names, IDs, medical records or other sensitive health information. Remote calls are not browser-local calculations.
+- This integration is for reference and education. Its clinical content and calculator results have not been independently validated by OpenClaw.NET and should not be relied on for diagnosis or treatment decisions.

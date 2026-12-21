@@ -1,14 +1,14 @@
 # Health Vietnam
 
-[Health Vietnam](https://healthvietnam.com) 是一个开放访问的临床医学参考、WHO 亚太临床计算器套件与 15 语言医疗服务目录（[healthvietnam/healthvietnam.com](https://github.com/healthvietnam/healthvietnam.com)，`CC-BY-4.0`）。其公开远程 MCP 服务器使 OpenClaw.NET Agent 无需 API 密钥或 OAuth 流程即可检索医学指南、查询 ICD-10 疾病与 ATC 药物词条、查看临床计算器方法学以及检索越南医疗机构目录。
+[Health Vietnam](https://healthvietnam.com) 是第三方医学参考、临床计算器与多语言医疗服务目录。据服务提供方文档，其公开远程 MCP 服务器无需 API 密钥或 OAuth 即可检索医学指南、疾病与药物资料、计算器方法学以及越南医疗机构目录。当前的工具清单请参阅服务提供方的 [MCP 指南](https://github.com/healthvietnam/healthvietnam.com/blob/main/mcp/README.md)。
 
 - MCP 端点：`https://healthvietnam.com/mcp`（Streamable HTTP）
-- 身份验证：零鉴权只读访问（无需 API 密钥或 OAuth；请在 `Headers` 中设置标准自定义 `User-Agent` 请求头，因为上游 CDN/WAF 会对默认爬虫请求头返回 `403`）
-- 配套资源：`skills/` 下的 `5` 个可安装 `SKILL.md` 技能模块、`60` 个浏览器端隐私计算的临床计算器（60/60 均可通过 MCP 调用）、`52` 套循证健康自测问卷，以及 15 语言医学指南
+- 身份验证：服务提供方文档说明公开访问无需 API 密钥或 OAuth。以下示例提供用于标识客户端的标准 `User-Agent` 请求头。
+- 配套资源：服务提供方还在采用 CC-BY-4.0 许可的[资源仓库](https://github.com/healthvietnam/healthvietnam.com)中列出可安装技能、临床计算器及健康自测问卷。浏览器本地计算与远程 MCP 调用的数据处理边界并不相同。
 
 ## 配置
 
-Health Vietnam 是一个远程 HTTP MCP 服务器，因此以 `Transport: "http"` 注册在 `OpenClaw:Plugins:Mcp:Servers` 下，配置结构对应[工具指南](../TOOLS_GUIDE.md#mcp-delegated-credentials)。
+Health Vietnam 是一个远程 HTTP MCP 服务器，因此以 `Transport: "http"` 注册在 `OpenClaw:Plugins:Mcp:Servers` 下，配置结构对应[工具指南](../TOOLS_GUIDE.md#mcp-委托凭据)。
 
 ```json
 {
@@ -34,13 +34,15 @@ Health Vietnam 是一个远程 HTTP MCP 服务器，因此以 `Transport: "http"
 
 ## 工具与安全说明
 
-其暴露的全部 12 个 MCP 工具均标记为 `readOnlyHint: true`（无写入或状态修改操作）：
+服务提供方文档列出了 12 个工具，并说明它们标记为 `readOnlyHint: true`：
 
 - 医学知识检索：`search_medical_guides`、`get_medical_knowledge_graph`、`search_medical_hubs`、`list_health_topics`
 - 临床计算器与方法学：`recommend_clinical_tools`、`calculate_health_metric`、`get_clinical_methodology`、`get_health_quiz_methodology`、`calculate_vn_salary_benefits`
 - 医疗机构与职业目录：`search_medical_directory`、`search_healthcare_jobs`、`get_career_knowledge_graph`
 
-重启网关后，OpenClaw.NET 会自动发现这些工具，并在 Agent 可见的工具名称前添加 `healthvietnam_` 前缀（例如 `healthvietnam_search_medical_guides`、`healthvietnam_get_clinical_methodology`）。由于所有工具均为只读且无需鉴权，不需要启用 `DelegatedCredentials`。
+重启网关后，请检查发现的工具清单。对于此配置，OpenClaw.NET 会在 Agent 可见的工具名称前添加 `healthvietnam_` 前缀（例如 `healthvietnam_search_medical_guides`、`healthvietnam_get_clinical_methodology`）。公开访问不需要启用 `DelegatedCredentials`，请保持禁用。
+
+`readOnlyHint` 是服务器提供的注解，并不是 OpenClaw.NET 强制执行的写入限制（参见 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool)）。端点可能更改工具或行为，请仅连接可信的服务器。在允许 Agent 使用这些工具前，将 `OpenClaw:Tooling:RequireToolApproval` 设置为 `true`，并将发现的 `healthvietnam_` 工具名称追加到 `OpenClaw:Tooling:ApprovalRequiredTools`，保留原有条目。请使用支持审批提示的会话，并在服务器发生变化时重新检查清单。
 
 ## 示例提示词
 
@@ -51,4 +53,6 @@ Health Vietnam 是一个远程 HTTP MCP 服务器，因此以 `Transport: "http"
 ## 限制
 
 - 请保持 `DelegatedCredentials` 禁用（默认值）：委托模式会替换静态请求头，而该公开端点只需要标准的 HTTP `User-Agent` 请求头。
-- 请勿在 MCP 工具查询中传入患者姓名、身份证号或其他敏感个人健康信息（PHI）。
+- 工具参数会发送至第三方服务器。对于有会话上下文的调用，OpenClaw.NET 还会在 MCP `_meta` 中发送 `userId`（已认证用户 ID，或未认证时的发送者 ID）及 `sessionId`，即使未启用委托凭据。启用前，请评估发送这些标识符的隐私影响。
+- 仅使用公开信息或无身份标识的合成示例，不要提交患者姓名、身份证号、医疗记录或其他敏感健康信息。远程调用不是浏览器本地计算。
+- 此集成仅用于查阅资料与教育。OpenClaw.NET 未独立验证其临床内容和计算结果，请勿将其作为诊断或治疗决策的依据。
