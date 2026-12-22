@@ -746,7 +746,15 @@ public static class SkillLoader
         {
             using var reader = new StringReader(yaml);
             var stream = new YamlStream();
-            stream.Load(reader);
+            try
+            {
+                stream.Load(reader);
+            }
+            catch (InvalidOperationException)
+            {
+                // YamlDotNet throws this, not YamlException, when nesting exceeds its own depth limit.
+                return false;
+            }
 
             if (stream.Documents.Count == 0)
                 return false;
