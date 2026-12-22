@@ -533,7 +533,13 @@ internal static partial class AdminEndpoints
 
             var before = await learningService.GetDetailAsync(id, ctx.RequestAborted);
             if (before?.Proposal is null)
+            {
+                // A staged or blocked deployment can be cancelled from its journal after the proposal file is lost.
+                if (startup.Config.Learning.HarnessApplyEnabled &&
+                    await ctx.RequestServices.GetRequiredService<HarnessDeploymentService>().MayHaveVersionAsync(id, ctx.RequestAborted))
+                    return await DeployAsync(ctx, id, auth, rollback: true, requestPayload.Value?.Reason);
                 return Results.NotFound(new MutationResponse { Success = false, Error = "Proposal not found." });
+            }
 
             if (before.Proposal.Kind == LearningProposalKind.HarnessChange)
                 return await DeployAsync(ctx, id, auth, rollback: true, requestPayload.Value?.Reason);
