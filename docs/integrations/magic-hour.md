@@ -29,7 +29,6 @@ If you run the gateway as a service, inject the full `Bearer <key>` value as `MA
             "Enabled": true,
             "Transport": "http",
             "Url": "https://mcp.magichour.ai/?profile=core",
-            "RequestTimeoutSeconds": 330,
             "Headers": {
               "Authorization": "env:MAGIC_HOUR_AUTHORIZATION"
             }
@@ -42,7 +41,7 @@ If you run the gateway as a service, inject the full `Bearer <key>` value as `MA
 ```
 
 - `?profile=core` lists a smaller set of common tools. Remove it to list every Magic Hour tool, including film assembly, face swap, upscaling, and project deletion.
-- `RequestTimeoutSeconds` is raised from the default of 60 because `wait_for_video_project` waits up to 300 seconds unless the agent passes a shorter `timeout_seconds`.
+- `OpenClaw:Tooling:ToolTimeoutSeconds` stops every tool call after 30 seconds by default, while the `wait_for_*_project` tools wait for several minutes by default. Tell the agent to pass `timeout_seconds: 20` and to wait again with the same id until the project is done. Raising `ToolTimeoutSeconds` above 300 also works, but it applies to every tool in the gateway.
 
 ## Approvals and credentials
 
@@ -56,12 +55,13 @@ After configuring approvals, restart the gateway and check its tool list. OpenCl
 ## Example prompts
 
 - "Check my Magic Hour plan and credit balance."
-- "Generate a square product photo of a ceramic mug on a walnut desk in morning light, then give me the download link."
+- "Generate a square product photo of a ceramic mug on a walnut desk in morning light. Wait for it in steps of 20 seconds, then give me the download link."
 - "Animate this photo into a 5-second vertical clip with a slow push-in: https://example.com/photo.jpg"
 
 ## Limitations
 
-- Generation tools return a project id right away. The agent gets the result from the matching `wait_for_*_project` tool. If a wait times out, the job is still running, so wait again with the same id instead of generating again.
+- This page is an example configuration. OpenClaw.NET has no compatibility tests for Magic Hour.
+- Generation tools return a project id right away. The agent gets the result from the matching `wait_for_*_project` tool. If a wait times out or OpenClaw.NET stops it, the job is still running, so wait again with the same id instead of generating again.
 - The server lists its tools even when the key is wrong. If every tool call returns "Authentication required", check `MAGIC_HOUR_AUTHORIZATION`.
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a Magic Hour API key.
 - If `MAGIC_HOUR_AUTHORIZATION` is unset, header resolution fails at startup for this server; set the variable before starting the gateway.
