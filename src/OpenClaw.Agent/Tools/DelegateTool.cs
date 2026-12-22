@@ -180,6 +180,7 @@ public sealed class DelegateTool : IToolWithContext
 
         try
         {
+            context?.TurnContext.MarkDelegatedHarnessRun();
             var result = await subAgent.RunAsync(
                 subSession,
                 fullTask,
