@@ -23,6 +23,15 @@ internal static class HarnessCommands
         }
 
         var subcommand = args[0].Trim().ToLowerInvariant();
+        if (subcommand is "compare" or "comparison-manifest")
+        {
+            if (args.Skip(1).Any(value => value is "--help" or "-h"))
+            {
+                PrintHelp(output);
+                return 0;
+            }
+            return await HarnessComparisonCommands.RunAsync(subcommand, args[1..], output, error);
+        }
         if (subcommand is "state")
             return await RunStateAsync(args.Skip(1).ToArray(), output, error);
         if (subcommand is "map")
@@ -387,6 +396,8 @@ internal static class HarnessCommands
             openclaw harness
 
             Usage:
+              openclaw harness comparison-manifest --spec <path>
+              openclaw harness compare --baseline <path> --candidate <proposal.json> --spec <path> [--proposal <id>] [--mode simulated|live] [--signing-key <pem>] [--output <path>]
               openclaw harness test [--config <path>] [--category <name>] [--json] [--offline] [--strict] [--proposal <id>] [--output <path>]
               openclaw harness regression [--config <path>] [--category <name>] [--json] [--offline] [--strict] [--proposal <id>] [--output <path>]
               openclaw harness map [--root <path>] [--json] [--output <path>] [--include-hashes|--hash] [--recent-days <n>] [--max-files <n>] [--category <name>]

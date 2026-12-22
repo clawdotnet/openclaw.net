@@ -12,6 +12,7 @@ namespace OpenClaw.Agent;
 
 internal sealed class AgentPromptContextAssembler
 {
+    internal const int MaxRecallNoteChars = 2000;
     private readonly IMemoryStore _memory;
     private readonly MemoryRecallConfig? _recall;
     private readonly IUserProfileStore? _profileStore;
@@ -20,6 +21,7 @@ internal sealed class AgentPromptContextAssembler
     private readonly FractalMemoryConfig? _fractalMemory;
     private readonly RuntimeMetrics? _metrics;
     private readonly ILogger? _logger;
+    private readonly bool _includePrivateContext;
     private readonly bool _requireToolApproval;
     private readonly string? _memoryRecallPrefix;
     private readonly object _skillGate = new();
@@ -38,7 +40,8 @@ internal sealed class AgentPromptContextAssembler
         FractalMemoryConfig? fractalMemory,
         RuntimeMetrics? metrics,
         ILogger? logger,
-        string? memoryRecallPrefix)
+        string? memoryRecallPrefix,
+        bool includePrivateContext = true)
     {
         if (recall?.Enabled == true && memory is not IMemoryNoteSearch)
             throw new ArgumentException("Enabled _recall requires memory to implement IMemoryNoteSearch.", nameof(memory));
@@ -52,6 +55,7 @@ internal sealed class AgentPromptContextAssembler
         }
 
         _memory = memory;
+        _includePrivateContext = includePrivateContext;
         _requireToolApproval = requireToolApproval;
         _recall = recall;
         _profileStore = profileStore;
@@ -106,7 +110,7 @@ internal sealed class AgentPromptContextAssembler
             // The full SKILL.md body for any single skill is fetched on demand via the
             // `load_skill` tool, which reads from LoadedSkills (this same snapshot).
             var skillSection = SkillPromptBuilder.BuildIndex(skillSnapshot, skillsInstructionPrompt);
-            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
+            var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, _includePrivateContext);
             _skillPromptLength = skillSection.Length;
             _systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
             _loadedSkills = skillSnapshot;
@@ -208,20 +212,7 @@ internal sealed class AgentPromptContextAssembler
                 if (sb.Length >= maxChars)
                     break;
 
-                var updated = hit.UpdatedAt == default ? "" : $" updated={hit.UpdatedAt:O}";
-                var header = string.IsNullOrWhiteSpace(hit.Key) ? "- (note)" : $"- {hit.Key}";
-                sb.Append(header);
-                sb.Append(updated);
-                sb.AppendLine();
-
-                var content = hit.Content ?? "";
-                content = content.Replace("\r\n", "\n", StringComparison.Ordinal);
-                if (content.Length > 2000)
-                    content = content[..2000] + "\u2026";
-
-                sb.AppendLine("  ---");
-                sb.AppendLine(Indent(content, "  "));
-                sb.AppendLine("  ---");
+                AppendRecallNote(sb, hit);
             }
 
             var text = sb.ToString().TrimEnd();
@@ -456,6 +447,22 @@ internal sealed class AgentPromptContextAssembler
             contents.Add(new TextContent(content));
 
         return contents;
+    }
+
+    internal static string NormalizeRecallNoteContent(string? content) =>
+        (content ?? "").Replace("\r\n", "\n", StringComparison.Ordinal);
+
+    internal static void AppendRecallNote(StringBuilder builder, MemoryNoteHit hit)
+    {
+        var updated = hit.UpdatedAt == default ? "" : $" updated={hit.UpdatedAt:O}";
+        builder.Append(string.IsNullOrWhiteSpace(hit.Key) ? "- (note)" : $"- {hit.Key}");
+        builder.AppendLine(updated);
+        var content = NormalizeRecallNoteContent(hit.Content);
+        if (content.Length > MaxRecallNoteChars)
+            content = content[..MaxRecallNoteChars] + "\u2026";
+        builder.AppendLine("  ---");
+        builder.AppendLine(Indent(content, "  "));
+        builder.AppendLine("  ---");
     }
 
     private static string Indent(string value, string prefix)
