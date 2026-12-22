@@ -55,15 +55,15 @@ After configuring approvals, restart the gateway and check its tool list. OpenCl
 ## Example prompts
 
 - "Check my Magic Hour plan and credit balance."
-- "Generate a square product photo of a ceramic mug on a walnut desk in morning light. Tell me the project id, wait for it in steps of 20 seconds up to five times, then give me the download link. If it is still running after the fifth wait, stop and give me the project id."
-- "Continue waiting for Magic Hour image project `PROJECT_ID`. Do not generate a new one."
+- "Generate a square product photo of a ceramic mug on a walnut desk in morning light. Do not wait for it. Give me the project id."
+- "Wait for Magic Hour image project `PROJECT_ID` in steps of 20 seconds, up to five times, then give me the download link. Do not generate a new one."
 - "Animate this photo into a 5-second vertical clip with a slow push-in: https://example.com/photo.jpg"
 
 ## Limitations
 
 - This page is an example configuration. OpenClaw.NET has no compatibility tests for Magic Hour.
 - Generation tools return a project id right away. The agent gets the result from the matching `wait_for_*_project` tool. If a wait times out or OpenClaw.NET stops it, the job is still running, so wait again with the same id instead of generating again.
-- The native runtime allows ten tool iterations per turn by default, so a long video can outlast the turn. When the limit is reached, the runtime ends the turn with a fixed message and the agent cannot reply again. Ask it to stop after about five waits and give you the project id, then ask the agent in your next message to continue waiting for that project. Do not ask it to generate again.
+- The native runtime allows ten tool iterations per turn by default, so a long video can outlast the turn. When the limit is reached, the runtime ends the turn with a fixed message and the agent cannot reply again. Ask for the project id in one message, then ask the agent to wait for that project in the next. Limit each message to about five waits and send it again if the project is still running. Do not ask it to generate again.
 - The server lists its tools even when the key is wrong. If every tool call returns "Authentication required", check `MAGIC_HOUR_AUTHORIZATION`.
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a Magic Hour API key.
 - If `MAGIC_HOUR_AUTHORIZATION` is unset, header resolution fails at startup for this server; set the variable before starting the gateway.
