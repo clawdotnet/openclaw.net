@@ -49,7 +49,15 @@ internal sealed class HarnessDeploymentJournal(string storage)
             var file = new FileInfo(path);
             if (file.LinkTarget is not null || file.Length > 1024 * 1024)
                 throw new InvalidDataException("Invalid deployment record.");
-            var version = JsonSerializer.Deserialize(File.ReadAllBytes(path), HarnessVersionJson.Default.HarnessVersion);
+            HarnessVersion? version;
+            try
+            {
+                version = JsonSerializer.Deserialize(File.ReadAllBytes(path), HarnessVersionJson.Default.HarnessVersion);
+            }
+            catch (JsonException ex)
+            {
+                throw new InvalidDataException("Damaged harness deployment.", ex);
+            }
             if (version is not { Application: { Approval: not null } receipt, After: not null } ||
                 PathFor(version.ProposalId) != path || Digest(version.Before) != receipt.BeforeDigest ||
                 Digest(version.After) != receipt.AfterDigest)

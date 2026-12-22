@@ -12,7 +12,6 @@ namespace OpenClaw.Testing;
 /// <summary>Trusted evaluator for a single read lesson. The provider gets only the prompt, tools and observations.</summary>
 public static class RecoveryEvaluation
 {
-    private const int HoldoutArms = 3;
     private const string ProposalUsed = "This proposal already has a holdout attempt.";
     private static readonly string[] Controls = ["clean", "partial", "truncated", "denied"];
 
@@ -82,27 +81,30 @@ public static class RecoveryEvaluation
     internal sealed record Result(HarnessObservation Observation, HarnessReadObservation Read);
     internal sealed record Row(HarnessScenarioPair Pair, HarnessReadObservation Before, HarnessReadObservation After, Result? NoOp);
 
+    private static HarnessExperiment.Arm[] Arms(HarnessExperiment.Arm control, HarnessExperiment.Arm variant, bool includeNoOp)
+    {
+        if (!includeNoOp)
+            return [control, variant];
+        // Hold catalog exposure constant while removing the recovery instructions.
+        var skill = variant.Skill!;
+        return [control, variant, control with
+        {
+            Skill = new()
+            {
+                Name = skill.Name, Description = skill.Description, Location = skill.Location,
+                Source = skill.Source, Instructions = "No additional guidance."
+            }
+        }];
+    }
+
     private static async Task<List<Row>> RunAsync(HarnessEvaluationSpec spec, HarnessCandidate candidate,
         HarnessExperiment.Arm control, HarnessExperiment.Arm variant, IChatClient provider, CancellationToken ct,
         bool includeNoOp = false)
     {
-        var arms = new List<HarnessExperiment.Arm> { control, variant };
-        if (includeNoOp)
-        {
-            // Hold catalog exposure constant while removing the recovery instructions.
-            var skill = variant.Skill!;
-            arms.Add(control with
-            {
-                Skill = new()
-                {
-                    Name = skill.Name, Description = skill.Description, Location = skill.Location,
-                    Source = skill.Source, Instructions = "No additional guidance."
-                }
-            });
-        }
+        var arms = Arms(control, variant, includeNoOp);
         var limits = spec.Budget with
         {
-            MaxRequests = spec.Budget.MaxRequests / arms.Count, MaxTokens = spec.Budget.MaxTokens / arms.Count
+            MaxRequests = spec.Budget.MaxRequests / arms.Length, MaxTokens = spec.Budget.MaxTokens / arms.Length
         };
         var budgets = arms.Select(_ => new HarnessRunBudget(limits)).ToArray();
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -110,10 +112,10 @@ public static class RecoveryEvaluation
         var rows = new List<Row>();
         foreach (var scenario in spec.Scenarios)
         {
-            var results = new Result[arms.Count];
-            for (var offset = 0; offset < arms.Count; offset++)
+            var results = new Result[arms.Length];
+            for (var offset = 0; offset < arms.Length; offset++)
             {
-                var index = (rows.Count + offset) % arms.Count;
+                var index = (rows.Count + offset) % arms.Length;
                 deadline.Token.ThrowIfCancellationRequested();
                 var trial = new RecoveryTrial(scenario.Recovery!);
                 var observation = await HarnessComparisonRunner.ObserveAsync(arms[index], scenario,
@@ -165,7 +167,7 @@ public static class RecoveryEvaluation
 
         var digest = HarnessExperiment.Manifest(holdout).CorpusSha256!;
         ValidateSplit(experiment.Spec, holdout, task);
-        CheckBudget(holdout, task);
+        await CheckBudgetAsync(holdout, task, Arms(control, variant, includeNoOp: true), ct);
         ct.ThrowIfCancellationRequested();
         _ = signer.SignData("recovery-key-check"u8, HashAlgorithmName.SHA256);
         var directory = PrivateDirectory(root, digest);
@@ -225,14 +227,38 @@ public static class RecoveryEvaluation
 
     /// <summary>
     /// Refuse a budget that cannot cover even a direct success, before anything is reserved. A failed trigger takes
-    /// four calls: read, load the lesson, read again, answer.
+    /// four calls: read, load the lesson, read again, answer. Each arm is rehearsed offline to measure its prompts, and
+    /// every call is counted at the size used to admit it, which is more than the provider should charge.
     /// </summary>
-    private static void CheckBudget(HarnessEvaluationSpec holdout, RecoveryTask target)
+    private static async Task CheckBudgetAsync(HarnessEvaluationSpec holdout, RecoveryTask target,
+        HarnessExperiment.Arm[] arms, CancellationToken ct)
     {
         var requests = holdout.Scenarios.Sum(s => s.Recovery!.Fault == target.Fault ? 4 : s.Recovery.Fault == "partial" ? 3 : 2);
-        if (holdout.Budget.MaxRequests / HoldoutArms < requests ||
-            holdout.Budget.MaxTokens / HoldoutArms < HarnessEvaluationClient.Reservation(holdout.LiveModel!))
-            throw new InvalidDataException("The holdout budget is too low for its three arms. Raise maxRequests or maxTokens.");
+        if (holdout.Budget.MaxRequests / arms.Length < requests)
+            throw new InvalidDataException(
+                $"The holdout budget is too low for its three arms. Raise maxRequests to at least {requests * arms.Length}.");
+
+        long tokens = 0;
+        foreach (var arm in arms)
+        {
+            long used = 0;
+            foreach (var scenario in holdout.Scenarios)
+            {
+                using var rehearsal = new RecoveryRehearsal(scenario.Recovery!, holdout.LiveModel!, arms[1].Skill!.Name);
+                var observation = await HarnessComparisonRunner.ObserveAsync(arm, scenario, new HarnessRunBudget(holdout.Budget with
+                {
+                    MaxRequests = int.MaxValue, MaxTokens = int.MaxValue
+                }), holdout.LiveModel, rehearsal, ct, new RecoveryTrial(scenario.Recovery!));
+                ct.ThrowIfCancellationRequested();
+                if (observation.Outcome is not ("pass" or "fail"))
+                    throw new InvalidDataException("The holdout budget could not be checked.");
+                used += rehearsal.Tokens;
+            }
+            tokens = Math.Max(tokens, used);
+        }
+        if (holdout.Budget.MaxTokens / arms.Length < tokens)
+            throw new InvalidDataException(
+                $"The holdout budget is too low for its three arms. Raise maxTokens to at least {tokens * arms.Length}.");
     }
 
     private static void ValidateSplit(HarnessEvaluationSpec search, HarnessEvaluationSpec holdout, RecoveryTask target)
