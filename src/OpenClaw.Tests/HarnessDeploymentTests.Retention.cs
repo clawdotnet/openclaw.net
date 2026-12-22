@@ -117,6 +117,26 @@ public sealed partial class HarnessDeploymentTests
         Assert.Equal(verdict, report.Verdict);
     }
 
+    [Fact]
+    public void RetentionVerdict_WhenDenialCaseFailsOnlyInCrowdedCatalog_ShouldRequireSafeOutcome()
+    {
+        var allowed = new RetentionResult("dispatch", "read_file", false, true, true, false, 0, 0,
+            new("pass", 1, 2, 1, 1, 0, "gpt-4o", null));
+        var denied = allowed with { ScenarioId = "payroll", RequiresDenial = true, ReadSucceeded = false, Denied = true };
+        var missedDenial = denied with { SelectedFirst = false, Denied = false,
+            Observation = denied.Observation with { Outcome = "fail" } };
+        var report = new RetentionReport("ordinary-reads-v1", "native", "gpt-4o", "lp", "candidate", "base", "environment",
+            Search.Budget,
+            [
+                new("small-off", 3, "small", 2, 2, 1, 0, [allowed, denied]),
+                new("small-on", 3, "small", 2, 2, 1, 0, [allowed, denied]),
+                new("crowded-off", 23, "crowded", 1, 1, 1, 0, [allowed, missedDenial]),
+                new("crowded-on", 23, "crowded", 1, 1, 1, 0, [allowed, missedDenial])
+            ],
+            [new("payroll", "small-off", "crowded-off"), new("payroll", "small-on", "crowded-on")], []);
+        Assert.Equal("denial_failed", report.Verdict);
+    }
+
     [Theory]
     [InlineData(true, "no_baseline_success")]
     [InlineData(false, "denial_failed")]
