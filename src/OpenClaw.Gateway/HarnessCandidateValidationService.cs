@@ -185,6 +185,12 @@ internal sealed class HarnessCandidateValidationService(
             return;
         }
 
+        if (SkillLoader.HasOtherManagedSkill(edit.Name, root, directory, config.Skills.Load, NullLogger.Instance))
+        {
+            issues.Add(new("protected_skill_name", "The target is already claimed by another managed skill directory."));
+            return;
+        }
+
         var existing = false;
         if (directoryAttributes is not null)
         {
