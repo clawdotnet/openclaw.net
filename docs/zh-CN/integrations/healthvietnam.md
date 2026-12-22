@@ -42,7 +42,7 @@ Health Vietnam 是一个远程 HTTP MCP 服务器，因此以 `Transport: "http"
 
 重启网关后，请检查发现的工具清单。对于此配置，OpenClaw.NET 会在 Agent 可见的工具名称前添加 `healthvietnam_` 前缀（例如 `healthvietnam_search_medical_guides`、`healthvietnam_get_clinical_methodology`）。公开访问不需要启用 `DelegatedCredentials`，请保持禁用。
 
-`readOnlyHint` 是服务器提供的注解，并不是 OpenClaw.NET 强制执行的写入限制（参见 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool)）。端点可能更改工具或行为，请仅连接可信的服务器。在允许 Agent 使用这些工具前，将 `OpenClaw:Tooling:RequireToolApproval` 设置为 `true`，并将发现的 `healthvietnam_` 工具名称追加到 `OpenClaw:Tooling:ApprovalRequiredTools`，保留原有条目。请使用支持审批提示的会话，并在服务器发生变化时重新检查清单。
+`readOnlyHint` 是服务器提供的注解，并不是 OpenClaw.NET 强制执行的写入限制（参见 [MCP 工具规范](https://modelcontextprotocol.io/specification/2025-11-25/server/tools#tool)）。端点可能更改工具或行为，请仅连接可信的服务器。在初次发现工具及服务器发生变化时，限制 Agent 访问。将 `OpenClaw:Tooling:RequireToolApproval` 设置为 `true`，并将所有发现的 `healthvietnam_` 工具名称追加到 `OpenClaw:Tooling:ApprovalRequiredTools`，保留原有条目。更改审批配置后重启网关；Native 运行时在执行器启动时获取审批列表。确认所有发现的工具均已纳入审批后再允许 Agent 使用，并使用支持审批提示的会话。
 
 ## 示例提示词
 
