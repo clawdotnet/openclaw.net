@@ -249,7 +249,8 @@ internal sealed class HarnessCandidateValidationService(
             return false;
 
         var markdown = new string(text, 0, length);
-        if (!HarnessCandidateValidator.HasTextOnlyFrontmatter(markdown.ReplaceLineEndings("\n")))
+        if (markdown.Contains("{baseDir}", StringComparison.Ordinal) ||
+            !HarnessCandidateValidator.HasTextOnlyFrontmatter(markdown.ReplaceLineEndings("\n")))
             return false;
 
         var current = SkillLoader.PreviewTextManagedSkill(markdown, directory, config.Skills, NullLogger.Instance);
