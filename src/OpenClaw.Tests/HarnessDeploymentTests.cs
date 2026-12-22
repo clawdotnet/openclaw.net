@@ -246,6 +246,126 @@ public sealed class HarnessDeploymentTests : IDisposable
         Assert.False(Deployment.HasOpenVersion());
     }
 
+    [Theory]
+    [InlineData("permissions", false)]
+    [InlineData("permissions", true)]
+    [InlineData("record", false)]
+    [InlineData("record", true)]
+    public async Task ActivateAsync_WhenJournalCannotBeRead_ShouldRunOriginalAndRefuseChangesUntilRepaired(string damage, bool enabled)
+    {
+        Assert.SkipWhen(damage == "permissions" && OperatingSystem.IsWindows(), "Requires Unix file permissions.");
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        await Deployment.ChangeAsync(id, null, true, original, "operator", Ct);
+        var journal = Path.Join(_root, "harness-deployments");
+        var record = Assert.Single(Directory.GetFiles(journal, "*.json"));
+        var content = await File.ReadAllTextAsync(record, Ct);
+        if (damage == "record")
+            await File.WriteAllTextAsync(record, content[..20], Ct);
+        else if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(journal, (UnixFileMode)Convert.ToInt32("770", 8));
+        _config.Learning.HarnessApplyEnabled = enabled;
+
+        var restarted = Start();
+        Assert.False(Deployment.HasOpenVersion());
+        await Deployment.ActivateAsync(restarted, Ct);
+        Assert.Empty(restarted.LoadedSkills);
+        _config.Learning.HarnessApplyEnabled = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => Deployment.ChangeAsync(id, null, true, restarted, "operator", Ct));
+
+        if (damage == "record")
+            await File.WriteAllTextAsync(record, content, Ct);
+        else if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(journal, (UnixFileMode)Convert.ToInt32("700", 8));
+        var repaired = await Deployment.ChangeAsync(id, null, true, restarted, "operator", Ct);
+        Assert.Equal("rolled_back", repaired.HarnessApplication!.State);
+    }
+
+    [Theory]
+    [InlineData("spec")]
+    [InlineData("scenario")]
+    [InlineData("proposal")]
+    public async Task ActivateAsync_WhenBindingChangesDuringPendingRollback_ShouldFinishRollback(string change)
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        var active = Start();
+        await Deployment.ActivateAsync(active, Ct);
+        await Deployment.ChangeAsync(id, null, true, active, "operator", Ct);
+        if (change == "proposal")
+            await DamageProposalAsync(id);
+        else
+            _config.Learning.HarnessCandidateEvaluation = change == "spec" ? null : new()
+            {
+                Id = "corpus", EvaluatorVersion = "1", CorpusSha256 = new string('a', 64), ScenarioIds = ["other"]
+            };
+
+        var restored = Start();
+        await Deployment.ActivateAsync(restored, Ct);
+
+        Assert.False(Deployment.HasOpenVersion());
+        var result = (await Deployment.ChangeAsync(id, null, true, restored, "operator", Ct)).HarnessApplication!;
+        Assert.Equal("rolled_back", result.State);
+        Assert.Equal(binding.BaseSnapshotId, result.RestoredSnapshotId);
+    }
+
+    [Fact]
+    public async Task ActivateAsync_WhenRollbackDecisionIsMissing_ShouldKeepRollbackPending()
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        var active = Start();
+        await Deployment.ActivateAsync(active, Ct);
+        var pending = (await Deployment.ChangeAsync(id, null, true, active, "operator", Ct)).HarnessApplication!;
+        foreach (var file in Directory.GetFiles(Path.Join(_root, "harness", "governance"), "*.json"))
+            File.Delete(file);
+        Assert.Null(await _ledger.GetAsync(pending.RollbackLedgerId!, Ct));
+
+        await Deployment.ActivateAsync(Start(), Ct);
+
+        Assert.True(Deployment.HasOpenVersion());
+        Assert.Equal("rollback_restart_required", (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ChangeAsync_WhenProposalCannotBeRead_ShouldCancelFromJournal(bool blocked)
+    {
+        var original = Start();
+        var (id, binding) = await PrepareAsync(original);
+        await _learning.ApproveAsync(id, original, Ct);
+        await Deployment.ChangeAsync(id, binding, false, original, "operator", Ct);
+        if (blocked)
+            await Deployment.ActivateAsync(Start(), Ct);
+        await DamageProposalAsync(id);
+        var restarted = Start();
+        await Deployment.ActivateAsync(restarted, Ct);
+        Assert.Empty(restarted.LoadedSkills);
+        Assert.True(await Deployment.MayHaveVersionAsync(id, Ct));
+        Assert.False(await Deployment.MayHaveVersionAsync("lp_unknown", Ct));
+
+        var result = await Deployment.ChangeAsync(id, null, true, restarted, "operator", Ct);
+
+        Assert.Equal(id, result.Id);
+        Assert.Equal("rolled_back", result.HarnessApplication!.State);
+        Assert.Equal("harness_rollback", (await _ledger.GetAsync(result.HarnessApplication.RollbackLedgerId!, Ct))!.ActionType);
+        Assert.False(Deployment.HasOpenVersion());
+    }
+
+    private async Task DamageProposalAsync(string id)
+    {
+        foreach (var file in Directory.GetFiles(Path.Join(_root, "learning-proposals"), "*.json"))
+            await File.WriteAllTextAsync(file, "{", Ct);
+        Assert.Null(await _learning.GetAsync(id, Ct));
+    }
+
     [Fact]
     public async Task LoadAll_WhenWorkspaceSkillTakesDeployedName_ShouldRefuseReloadButAllowListing()
     {
