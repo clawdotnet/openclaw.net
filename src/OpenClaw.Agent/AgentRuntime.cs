@@ -252,6 +252,11 @@ public sealed class AgentRuntime : IAgentRuntime
         }
     }
 
+    public bool IsManagedSkillShadowed(string name) =>
+        _skillsConfig is { Enabled: true } config &&
+        SkillLoader.HasHigherPrecedenceSkill(name, config, _skillWorkspacePath, _pluginSkillDirs,
+            _logger ?? Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
     public Task<IReadOnlyList<string>> ReloadSkillsAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();

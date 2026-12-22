@@ -10,6 +10,7 @@ public sealed class LearningConfig
     public bool HarnessEvolutionEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessIdentityEnabled { get; set; }
+    public HarnessCandidateEvaluationSpec? HarnessCandidateEvaluation { get; set; }
     public int HarnessEvolutionProposalThreshold { get; set; } = 3;
     public int HarnessEvolutionLookbackHours { get; set; } = 24;
 }
@@ -44,6 +45,7 @@ public static class LearningProposalRiskLevels
 public static class HarnessEvolutionComponents
 {
     public const string Memory = "memory";
+    public const string Skills = "skills";
     public const string Retrieval = "retrieval";
     public const string Tools = "tools";
     public const string Approvals = "approvals";
@@ -164,6 +166,7 @@ public sealed class ManagedLearningSkillMetadata
 
 public sealed class HarnessEvolutionProposal
 {
+    public HarnessCandidate? Candidate { get; init; }
     public string Component { get; init; } = HarnessEvolutionComponents.Unknown;
     public string? ChangeType { get; init; }
     public string FailureMode { get; init; } = "";
@@ -191,6 +194,7 @@ public sealed class HarnessEvolutionProposal
 
 public sealed class HarnessEvolutionProposalCreateRequest
 {
+    public HarnessCandidateRequest? Candidate { get; init; }
     public string? ActorId { get; init; }
     public string? Title { get; init; }
     public string? Summary { get; init; }

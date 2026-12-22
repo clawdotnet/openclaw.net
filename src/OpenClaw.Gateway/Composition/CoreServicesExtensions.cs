@@ -231,6 +231,7 @@ internal static class CoreServicesExtensions
         services.AddSingleton<AutomationRunCoordinator>();
         services.AddSingleton<IAutomationRunDispatcher>(sp => sp.GetRequiredService<AutomationRunCoordinator>());
         services.AddSingleton<GatewayAutomationService>();
+        services.AddSingleton<HarnessCandidateValidationService>();
         services.AddSingleton<LearningService>();
         services.AddSingleton<HarnessContractService>();
         services.AddSingleton<EvidenceBundleService>();
