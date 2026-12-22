@@ -6,6 +6,9 @@ public static class TrajectorySanitizer
 {
     public static string RedactPayload(string text, IRedactionPipeline pipeline)
     {
+        // Truncated tool output can end inside a surrogate pair, which JsonDocument.Parse rejects with ArgumentException.
+        // Encoding replaces the unpaired half with U+FFFD, so structured keys are still found and masked.
+        text = Encoding.UTF8.GetString(Encoding.UTF8.GetBytes(text));
         try
         {
             using var json = JsonDocument.Parse(text);

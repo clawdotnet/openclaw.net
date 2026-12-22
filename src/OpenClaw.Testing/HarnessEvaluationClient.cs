@@ -55,8 +55,7 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         }
 
         // Bound live admission conservatively by UTF-8 bytes plus framing, tools and maximum generation.
-        var bytes = history.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Text) + 32 +
-            message.Contents.OfType<FunctionResultContent>().Sum(result => Encoding.UTF8.GetByteCount(result.Result?.ToString() ?? "")));
+        var bytes = MessageBytes(history);
         budget.Admit(model is null ? (bytes + 3) / 4 : bytes + Reservation(model));
         Requests++;
 
@@ -86,6 +85,10 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         budget.Charge(inputCount + outputCount);
         return result;
     }
+
+    internal static long MessageBytes(ChatMessage[] history) =>
+        history.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Text) + 32 +
+            message.Contents.OfType<FunctionResultContent>().Sum(result => Encoding.UTF8.GetByteCount(result.Result?.ToString() ?? "")));
 
     /// <summary>Tokens held back for framing, tools and the longest reply, on top of the message bytes.</summary>
     internal static long Reservation(HarnessEvaluationModel model) => 4096L + model.MaxOutputTokens;
