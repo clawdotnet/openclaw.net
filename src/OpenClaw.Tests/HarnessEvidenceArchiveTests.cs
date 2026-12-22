@@ -94,6 +94,52 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.Equal("[REDACTED: payload unavailable]", archived.Result);
     }
 
+    [Theory]
+    [InlineData("Page text \ud83d", "Page text \ufffd")]
+    [InlineData("{\"password\":\"private-example\",\"text\":\"cut \ud83d\"}", "cut ")]
+    public async Task CaptureAsync_WhenPayloadHasUnpairedSurrogate_ShouldArchiveRedactedPayload(string result, string expected)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        var session = BuildSession(snapshot.Id);
+        var calls = Assert.IsType<List<ToolInvocation>>(session.History[1].ToolCalls);
+        calls[0] = calls[0] with { Result = result };
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, new(), audits)
+            .CaptureAsync(session, TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+
+        Assert.DoesNotContain("tool_payload_redaction_failed:" + TurnId, manifest.Gaps);
+        var archived = Assert.Single(run.Trace.History.SelectMany(item => item.Turn.ToolCalls ?? [])).Result;
+        Assert.Contains(expected, archived);
+        Assert.DoesNotContain("private-example", archived);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureAsync_WhenTurnDelegated_ShouldReportDelegatedRunGap(bool delegated)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        using var audits = new ToolAuditLog(null);
+        var usage = new ProviderUsageTracker();
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = BuildSession(snapshot.Id, delegated: delegated);
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 1));
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2));
+        audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await CreateService(store, snapshots, usage, audits)
+            .CaptureAsync(session, TurnId, Ct));
+
+        Assert.Equal(!delegated, manifest.EvidenceComplete);
+        Assert.Equal(delegated ? ["delegated_run_not_captured:" + TurnId] : [], manifest.Gaps);
+    }
+
     [Fact]
     public async Task CaptureAsync_WhenMetaStepResumedOrRanAnUnauditedScript_ShouldReportBothGaps()
     {
@@ -312,14 +358,15 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
             new HarnessEvidenceOutcome { Kind = HarnessEvidenceOutcomeKinds.Unknown, Source = "runtime",
                 Provenance = TurnId, ObservedAtUtc = DateTimeOffset.UtcNow }, Ct);
 
-    private static Session BuildSession(string snapshotId, bool mixed = false, int children = 0, bool cancellationObserved = false)
+    private static Session BuildSession(string snapshotId, bool mixed = false, int children = 0, bool cancellationObserved = false,
+        bool delegated = false)
     {
         var session = new Session { Id = "session", ChannelId = "test", SenderId = "operator" };
         session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
         {
             TurnId = TurnId, Kind = "turn", Status = mixed ? HarnessTurnAttributionStatuses.Mixed : HarnessTurnAttributionStatuses.Stable,
             HarnessSnapshotId = snapshotId, CompletedAtUtc = DateTimeOffset.UtcNow,
-            Evidence = new HarnessEvidenceCounts { History = 3, Usage = 2, ToolAudits = 1, Children = children,
+            Evidence = new HarnessEvidenceCounts { History = 3, Usage = 2, ToolAudits = 1, Children = children, HasDelegatedRun = delegated,
                 ModelTimeMs = 50, ElapsedMs = 100, CancellationObserved = cancellationObserved }
         });
         session.History.Add(new ChatTurn { Role = "user", Content = "Look up evidence", HarnessTurnId = TurnId, HarnessSnapshotId = snapshotId });
