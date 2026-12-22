@@ -138,6 +138,8 @@ internal sealed class HarnessEvidenceArchiveService(
                 gaps.Add("prior_checkpoint_exchange_required:" + id);
             if (expected.HasUnauditedSkillExecution)
                 gaps.Add("skill_execution_not_audited:" + id);
+            if (expected.HasDelegatedRun)
+                gaps.Add("delegated_run_not_captured:" + id);
 
             var ownedUsage = trace.Usage.Where(item => item.HarnessTurnId == id).ToArray();
             if (ownedUsage.Length != expected.Usage ||

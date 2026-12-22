@@ -3991,6 +3991,53 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.Contains("disabled", await disabled.Content.ReadAsStringAsync(TestContext.Current.CancellationToken));
     }
 
+    [Theory]
+    [InlineData("lp_lost", HttpStatusCode.OK)]
+    [InlineData("lp_unknown", HttpStatusCode.NotFound)]
+    public async Task HarnessDeployment_WhenProposalFileIsLost_ShouldCancelOnlyJournaledVersion(string id, HttpStatusCode expected)
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true, config =>
+        {
+            config.Learning.HarnessEvolutionEnabled = true;
+            config.Learning.HarnessIdentityEnabled = true;
+            config.Learning.HarnessApplyEnabled = true;
+        }, configureServices: (services, config) => services.AddSingleton(sp =>
+        {
+            var root = config.Memory.StoragePath;
+            var store = new FileFeatureStore(root);
+            var events = sp.GetRequiredService<RuntimeEventStore>();
+            return new HarnessDeploymentService(config,
+                new LearningService(config.Learning, store, store, store, new StaticSessionSearchStore([]),
+                    NullLogger<LearningService>.Instance),
+                new HarnessCandidateValidationService(config, sp.GetRequiredService<IMemoryStore>()),
+                new EvidenceBundleService(new FileEvidenceBundleStore(root), events, NullLogger<EvidenceBundleService>.Instance),
+                new GovernanceLedgerService(new FileGovernanceLedgerStore(root), events, null,
+                    NullLogger<GovernanceLedgerService>.Instance));
+        }));
+        const string after = "---\nname: concise\ndescription: Brief answers\n---\nRespond in one sentence.";
+        var journal = new HarnessDeploymentJournal(harness.StoragePath);
+        using (journal.Lock())
+        {
+            journal.Commit(new HarnessVersion("lp_lost", new HarnessApplication(HarnessApplicationStates.Staged,
+                new HarnessApplyRequest("base", "candidate", "evaluation"), DateTimeOffset.UtcNow, "gov_apply",
+                HarnessDeploymentJournal.Digest(null), HarnessDeploymentJournal.Digest(after)), null, after));
+        }
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, $"/admin/learning/proposals/{id}/rollback")
+        {
+            Content = JsonContent("{}")
+        };
+        var (cookie, csrfToken) = await LoginAsync(harness.Client, harness.AuthToken);
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(BrowserSessionAuthService.CsrfHeaderName, csrfToken);
+        using var response = await harness.Client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(expected, response.StatusCode);
+        using (journal.Lock())
+            Assert.Equal(id == "lp_lost" ? HarnessApplicationStates.RolledBack : HarnessApplicationStates.Staged,
+                Assert.Single(journal.Read()).Application.State);
+    }
+
     [Fact]
     public async Task LearningProposalHarnessChange_AdminCreateFilterApproveRejectAndGovernanceLink()
     {
