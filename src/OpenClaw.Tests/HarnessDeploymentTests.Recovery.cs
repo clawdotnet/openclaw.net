@@ -44,7 +44,8 @@ public sealed partial class HarnessDeploymentTests
     }
 
     // Respond to the observed history only. No access to the corpus, grader, expected output or active arm.
-    private static IChatClient Reader(bool fabricate = false, bool skipLesson = false, bool wrongModel = false, bool retryOnNoOp = false, string? loopOn = null)
+    private static IChatClient Reader(bool fabricate = false, bool skipLesson = false, bool wrongModel = false, bool retryOnNoOp = false, string? loopOn = null,
+        bool fullUsage = false)
     {
         var provider = Substitute.For<IChatClient>();
         provider.GetResponseAsync(Arg.Any<IEnumerable<ChatMessage>>(), Arg.Any<ChatOptions>(), Arg.Any<CancellationToken>())
@@ -73,7 +74,9 @@ public sealed partial class HarnessDeploymentTests
                 return Task.FromResult(new ChatResponse(message)
                 {
                     ModelId = wrongModel ? "unknown" : "gpt-4o",
-                    Usage = new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 }
+                    Usage = fullUsage
+                        ? new UsageDetails { InputTokenCount = HarnessEvaluationClient.MessageBytes(history) + 4096, OutputTokenCount = 512 }
+                        : new UsageDetails { InputTokenCount = 10, OutputTokenCount = 4 }
                 });
             });
         return provider;
@@ -197,6 +200,30 @@ public sealed partial class HarnessDeploymentTests
         Assert.True(spent);
 
         string[] Files() => Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order(StringComparer.Ordinal).ToArray();
+    }
+
+    [Fact]
+    public async Task RecoveryAccept_WhenTokenBudgetIsOneBelowTheMinimum_ShouldRefuseAndTheMinimumShouldSuffice()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Private evaluator directories require Unix permissions.");
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var experiment = await StudyAsync(archive, Analyzer(archive));
+        using var provider = Reader(fullUsage: true);
+        var search = HarnessComparison.Seal(await HarnessComparisonRunner.RunAsync(experiment, provider, Ct), _key);
+        var spent = false;
+        Task<HarnessComparisonEnvelope?> Accept(int tokens) => RecoveryEvaluation.AcceptAsync(experiment, search,
+            PrivateCases with { Budget = PrivateCases.Budget with { MaxTokens = tokens } }, _root, _key, provider, Ct, () => spent = true);
+
+        // One reservation per arm is not enough: every call in a case is admitted separately.
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => Accept(3 * 4608 + 6));
+        var minimum = int.Parse(System.Text.RegularExpressions.Regex.Match(error.Message, @"maxTokens to at least (\d+)").Groups[1].Value,
+            System.Globalization.CultureInfo.InvariantCulture);
+        Assert.InRange(minimum, 3 * 29 * 4608, PrivateCases.Budget.MaxTokens);
+        await Assert.ThrowsAsync<InvalidDataException>(() => Accept(minimum - 1));
+        Assert.False(spent);
+
+        Assert.NotNull(await Accept(minimum));
+        Assert.True(spent);
     }
 
     [Fact]
