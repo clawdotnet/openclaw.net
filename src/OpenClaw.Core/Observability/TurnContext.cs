@@ -26,6 +26,60 @@ public sealed class TurnContext
     public string? HarnessSnapshotId { get; init; }
     public string? HarnessTurnId { get; init; }
 
+    public bool HarnessEvidenceEnabled { get; init; }
+    private int _harnessUsageCount;
+    private int _harnessHistoryCount;
+    private int _harnessAuditCount;
+    private int _harnessUnauditedSkillExecution;
+    private int _harnessDelegatedRun;
+    private int _harnessChildCount;
+
+    public int? NextHarnessUsageOrdinal() =>
+        HarnessEvidenceEnabled ? Interlocked.Increment(ref _harnessUsageCount) : null;
+
+    public void RecordHarnessHistory()
+    {
+        if (HarnessEvidenceEnabled)
+            Interlocked.Increment(ref _harnessHistoryCount);
+    }
+
+    public int? NextHarnessAuditOrdinal() =>
+        HarnessEvidenceEnabled ? Interlocked.Increment(ref _harnessAuditCount) : null;
+
+    public void MarkUnauditedHarnessSkillExecution()
+    {
+        if (HarnessEvidenceEnabled)
+            Volatile.Write(ref _harnessUnauditedSkillExecution, 1);
+    }
+
+    /// <summary>A delegated sub-agent runs without capture, so the parent turn's evidence cannot be complete.</summary>
+    public void MarkDelegatedHarnessRun()
+    {
+        if (HarnessEvidenceEnabled)
+            Volatile.Write(ref _harnessDelegatedRun, 1);
+    }
+
+    public void RecordHarnessChild()
+    {
+        if (HarnessEvidenceEnabled)
+            Interlocked.Increment(ref _harnessChildCount);
+    }
+
+    public Models.HarnessEvidenceCounts? GetHarnessEvidence(TimeSpan elapsed, bool cancellationObserved) => HarnessEvidenceEnabled
+        ? new Models.HarnessEvidenceCounts
+        {
+            History = Volatile.Read(ref _harnessHistoryCount),
+            Usage = Volatile.Read(ref _harnessUsageCount),
+            ToolAudits = Volatile.Read(ref _harnessAuditCount),
+            HasUnauditedSkillExecution = Volatile.Read(ref _harnessUnauditedSkillExecution) != 0,
+            HasDelegatedRun = Volatile.Read(ref _harnessDelegatedRun) != 0,
+            Children = Volatile.Read(ref _harnessChildCount),
+            CancellationObserved = cancellationObserved,
+            ElapsedMs = elapsed.TotalMilliseconds,
+            ModelTimeMs = LlmCallCount == 0 ? null : TotalLlmLatency.TotalMilliseconds
+        }
+        : null;
+
     // ── LLM metrics (single-threaded: only called from the sequential agent loop) ──
     private int _llmCallCount;
     private long _totalInputTokens;
