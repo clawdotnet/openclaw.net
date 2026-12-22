@@ -41,16 +41,16 @@ If you run the gateway as a service, inject the full `Bearer <key>` value as `MA
 ```
 
 - `?profile=core` lists a smaller set of common tools. Remove it to list every Magic Hour tool, including film assembly, face swap, upscaling, and project deletion.
-- `OpenClaw:Tooling:ToolTimeoutSeconds` stops every tool call after 30 seconds by default, while the `wait_for_*_project` tools wait for several minutes by default. Tell the agent to pass `timeout_seconds: 20` and to wait again with the same id until the project is done. Raising `ToolTimeoutSeconds` above 300 also works, but it applies to every tool in the gateway.
+- `OpenClaw:Tooling:ToolTimeoutSeconds` limits a tool call to 30 seconds by default, while the `wait_for_*_project` tools may wait considerably longer. Tell the agent to pass `timeout_seconds: 20` and repeat with the same project ID only as needed. Increasing the gateway limit affects all tools and does not override independent HTTP or server timeouts.
 
 ## Approvals and credentials
 
 - Generation tools spend Magic Hour credits. Before exposing them, set `OpenClaw:Tooling:RequireToolApproval` to `true` and **append** each one's agent-visible name to `OpenClaw:Tooling:ApprovalRequiredTools`. With `?profile=core` these are `magic_hour_generate_image`, `magic_hour_edit_image`, `magic_hour_create_video_from_text`, `magic_hour_create_video_from_image`, `magic_hour_create_lip_sync_video`, `magic_hour_swap_face_in_video`, `magic_hour_translate_video`, and `magic_hour_ai_voice_generator_create_audio`. Keep your existing approval entries. The default supervised list does not automatically cover Magic Hour tools.
 - `magic_hour_create_credit_checkout` opens a credit purchase. Require approval for it as well.
 - If you remove `?profile=core`, review the complete tool list and add the other generation tools and `magic_hour_delete_video_project`, `magic_hour_delete_image_project`, and `magic_hour_delete_audio_project`.
-- The static header represents one Magic Hour account for every permitted caller. It is not a per-user credential.
+- The static header represents one Magic Hour account for every permitted caller. It is not a per-user credential. Restrict access to authorized users; account information, media and credits may be shared across sessions.
 
-After configuring approvals, restart the gateway and check its tool list. OpenClaw.NET discovers the server's tools and prefixes their agent-visible names with `magic_hour_` for this configuration. For example, look for `magic_hour_get_account_info`, `magic_hour_generate_image`, and `magic_hour_wait_for_image_project`.
+Keep agent access restricted during discovery and whenever the server changes. After setting approvals, restart the gateway and check the actual tool list. OpenClaw.NET prefixes agent-visible names with `magic_hour_` for this configuration. For example, look for `magic_hour_get_account_info`, `magic_hour_generate_image`, and `magic_hour_wait_for_image_project`. Review the provider's [tool and credit documentation](https://docs.magichour.ai/integration/model-context-protocol) and cover all spending and state-changing tools, including newly discovered names, before permitting agent use. Restart again after editing approval settings.
 
 ## Example prompts
 
@@ -62,8 +62,9 @@ After configuring approvals, restart the gateway and check its tool list. OpenCl
 ## Limitations
 
 - This page is an example configuration. OpenClaw.NET has no compatibility tests for Magic Hour.
-- Generation tools return a project id right away. The agent gets the result from the matching `wait_for_*_project` tool. If a wait times out or OpenClaw.NET stops it, the job is still running, so wait again with the same id instead of generating again.
+- Generation tools normally return a project ID. The agent gets the result from the matching `wait_for_*_project` tool. A local timeout does not establish whether a remote job is still running, completed or failed. Check the existing project using its ID rather than starting another generation. If a generation request times out before returning an ID, check the account's existing projects first to avoid duplicate jobs and charges.
 - The native runtime allows ten tool iterations per turn by default, so a long video can outlast the turn. When the limit is reached, the runtime ends the turn with a fixed message and the agent cannot reply again. Ask for the project id in one message, then ask the agent to wait for that project in the next. Limit each message to about five waits and send it again if the project is still running. Do not ask it to generate again.
 - The server lists its tools even when the key is wrong. If every tool call returns "Authentication required", check `MAGIC_HOUR_AUTHORIZATION`.
+- Prompts, tool arguments and supplied media or media URLs go to the external service. In session calls OpenClaw.NET also sends `userId` (authenticated user ID or sender ID) and `sessionId` in MCP `_meta`, even without delegated credentials. Only send content and media you have permission to share and use, including consent for face or voice transformations. Obtain approval for paid actions and avoid submitting confidential inputs.
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a Magic Hour API key.
 - If `MAGIC_HOUR_AUTHORIZATION` is unset, header resolution fails at startup for this server; set the variable before starting the gateway.
