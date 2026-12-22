@@ -55,13 +55,15 @@ export MAGIC_HOUR_AUTHORIZATION="Bearer ${MAGIC_HOUR_API_KEY:?Set MAGIC_HOUR_API
 ## 示例提示词
 
 - “查看我的 Magic Hour 套餐和积分余额。”
-- “生成一张方形产品图：晨光下胡桃木书桌上的陶瓷杯，每次等待 20 秒，完成后给我下载链接。”
+- “生成一张方形产品图：晨光下胡桃木书桌上的陶瓷杯，每次等待 20 秒，完成后给我下载链接。如果停止时仍在运行，请给我项目 ID。”
+- “继续等待 Magic Hour 图片项目 <项目 ID>，不要重新生成。”
 - “把这张照片做成 5 秒的竖屏视频，镜头缓慢推进：https://example.com/photo.jpg”
 
 ## 限制
 
 - 本页是配置示例。OpenClaw.NET 没有针对 Magic Hour 的兼容性测试。
 - 生成类工具会立即返回项目 ID，Agent 再用对应的 `wait_for_*_project` 工具获取结果。等待超时或被 OpenClaw.NET 终止后，任务仍在运行，请用同一个 ID 继续等待，不要重新生成。
+- 原生运行时默认每轮最多允许十次工具迭代，因此较长的视频可能在本轮结束时仍未完成。请保留项目 ID，并在下一条消息中让 Agent 继续等待该项目，不要让它重新生成。
 - 即使密钥错误，服务器也会列出工具。如果每次工具调用都返回 “Authentication required”，请检查 `MAGIC_HOUR_AUTHORIZATION`。
 - 此配置下该服务器条目不能启用 `DelegatedCredentials`：委托模式会替换静态的 `Authorization` 请求头，因此使用 Magic Hour API 密钥时请保持其禁用状态（默认值）。
 - 如果未设置 `MAGIC_HOUR_AUTHORIZATION`，该服务器的请求头解析会在启动时失败；请在启动网关前设置该变量。

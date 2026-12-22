@@ -55,13 +55,15 @@ After configuring approvals, restart the gateway and check its tool list. OpenCl
 ## Example prompts
 
 - "Check my Magic Hour plan and credit balance."
-- "Generate a square product photo of a ceramic mug on a walnut desk in morning light. Wait for it in steps of 20 seconds, then give me the download link."
+- "Generate a square product photo of a ceramic mug on a walnut desk in morning light. Wait for it in steps of 20 seconds, then give me the download link. If it is still running when you stop, give me the project id."
+- "Continue waiting for Magic Hour image project <project id>. Do not generate a new one."
 - "Animate this photo into a 5-second vertical clip with a slow push-in: https://example.com/photo.jpg"
 
 ## Limitations
 
 - This page is an example configuration. OpenClaw.NET has no compatibility tests for Magic Hour.
 - Generation tools return a project id right away. The agent gets the result from the matching `wait_for_*_project` tool. If a wait times out or OpenClaw.NET stops it, the job is still running, so wait again with the same id instead of generating again.
+- The native runtime allows ten tool iterations per turn by default, so a long video can outlast the turn. Keep the project id and ask the agent in your next message to continue waiting for it. Do not ask it to generate again.
 - The server lists its tools even when the key is wrong. If every tool call returns "Authentication required", check `MAGIC_HOUR_AUTHORIZATION`.
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a Magic Hour API key.
 - If `MAGIC_HOUR_AUTHORIZATION` is unset, header resolution fails at startup for this server; set the variable before starting the gateway.
