@@ -60,6 +60,7 @@ public sealed class TurnContext
     private int _harnessHistoryCount;
     private int _harnessAuditCount;
     private int _harnessUnauditedSkillExecution;
+    private int _harnessDelegatedRun;
     private int _harnessChildCount;
 
     public int? NextHarnessUsageOrdinal() =>
@@ -80,6 +81,13 @@ public sealed class TurnContext
             Volatile.Write(ref _harnessUnauditedSkillExecution, 1);
     }
 
+    /// <summary>A delegated sub-agent runs without capture, so the parent turn's evidence cannot be complete.</summary>
+    public void MarkDelegatedHarnessRun()
+    {
+        if (HarnessEvidenceEnabled)
+            Volatile.Write(ref _harnessDelegatedRun, 1);
+    }
+
     public void RecordHarnessChild()
     {
         if (HarnessEvidenceEnabled)
@@ -93,6 +101,7 @@ public sealed class TurnContext
             Usage = Volatile.Read(ref _harnessUsageCount),
             ToolAudits = Volatile.Read(ref _harnessAuditCount),
             HasUnauditedSkillExecution = Volatile.Read(ref _harnessUnauditedSkillExecution) != 0,
+            HasDelegatedRun = Volatile.Read(ref _harnessDelegatedRun) != 0,
             Children = Volatile.Read(ref _harnessChildCount),
             CancellationObserved = cancellationObserved,
             ElapsedMs = elapsed.TotalMilliseconds,
