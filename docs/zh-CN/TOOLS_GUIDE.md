@@ -183,7 +183,7 @@ MCP App 条目使用 Gateway 签名凭据的示例：
 执行 git 操作（Clone、Pull、Commit、Push）。建议禁用 push。
 
 ### 10. 网页搜索 (`web_search`)
-使用 Tavily、Brave 或 SearXNG 搜索网页。
+使用 Tavily（默认）、Keenable、Brave 或 SearXNG 搜索网页。
 
 ### 11. 网页抓取 (`web_fetch`)
 从 URL 获取和提取内容。
