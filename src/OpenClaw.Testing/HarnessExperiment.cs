@@ -151,6 +151,7 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
     {
         if (!ValidId(skill.Name) || skill.Markdown is not { Length: > 0 and <= 64000 } ||
             !HarnessCandidateValidator.HasTextOnlyFrontmatter(skill.Markdown.ReplaceLineEndings("\n")) ||
+            skill.Markdown.Contains("{baseDir}", StringComparison.Ordinal) ||
             !baseline && HarnessCandidateValidator.ContainsResourceReference(skill.Markdown) ||
             SkillLoader.PreviewTextManagedSkill(skill.Markdown, "fixture", new SkillsConfig(), NullLogger.Instance) is not { } preview ||
             preview.Name != skill.Name || string.IsNullOrWhiteSpace(preview.Instructions) || preview.Kind == SkillKind.Meta ||

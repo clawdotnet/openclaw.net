@@ -393,6 +393,24 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task PruneAsync_WhenExpiredRunHasInterruptedFeedback_ShouldRemoveOwnedTemporaryFile()
+    {
+        var archivePath = Path.Join(_root, "archive");
+        var clock = new TestClock();
+        using var store = new HarnessEvidenceArchiveStore(archivePath, clock, capacity: 1, retention: TimeSpan.FromDays(1));
+        var first = Assert.IsType<HarnessEvidenceManifest>(await SaveAsync(store));
+        var temporary = Path.Join(archivePath, first.Id, Guid.NewGuid().ToString("N") + ".tmp");
+        await File.WriteAllTextAsync(temporary, "interrupted feedback", Ct);
+        if (!OperatingSystem.IsWindows())
+            File.SetUnixFileMode(temporary, UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        clock.UtcNow += TimeSpan.FromDays(2);
+        await store.PruneAsync(Ct);
+        Assert.Empty(Directory.GetDirectories(archivePath));
+        Assert.NotNull(await SaveAsync(store));
+    }
+
+    [Fact]
     public async Task PruneAsync_WhenOneDirectoryCannotBeDeleted_ShouldPruneOthersAndKeepItsCapacityReserved()
     {
         var archivePath = Path.Join(_root, "archive");

@@ -10,7 +10,11 @@ using static OpenClaw.Core.Models.HarnessApplicationStates;
 
 namespace OpenClaw.Gateway;
 
-internal sealed class HarnessDeploymentConflictException(string message) : Exception(message);
+internal sealed class HarnessDeploymentConflictException(string message) : Exception(message)
+{
+    /// <summary>The evidence could not be read, which says nothing about whether it is still valid.</summary>
+    internal bool EvidenceUnreadable { get; init; }
+}
 
 /// <summary>Persist operator intent separately from activation. Only cold startup installs a version.</summary>
 internal sealed class HarnessDeploymentService(
@@ -21,6 +25,8 @@ internal sealed class HarnessDeploymentService(
     private readonly HarnessDeploymentJournal _journal = new(config.Memory.StoragePath);
     private static readonly SemaphoreSlim Gate = new(1, 1);
     internal static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
+    // An applied lesson whose evidence could not be read at this startup. The original harness is running.
+    private string? _suspendedId;
 
     internal GatewayConfig RuntimeConfig { get; } = config.Learning.HarnessApplyEnabled
         ? config.CopyForHarnessDeployment() : config;
@@ -39,7 +45,7 @@ internal sealed class HarnessDeploymentService(
             using var lease = _journal.Lock();
             var versions = _journal.Read().ToArray();
             var current = versions.SingleOrDefault(v => v.ProposalId == id);
-            if (rollback && current is { Application.State: not Applied })
+            if (rollback && current is not null && (current.Application.State != Applied || current.ProposalId == _suspendedId))
                 return await CancelAsync(current, runtime, actor, reason, ct);
 
             var proposal = await ApprovedAsync(id, ct);
@@ -88,13 +94,13 @@ internal sealed class HarnessDeploymentService(
         }
     }
 
-    // Staged and blocked versions never replaced the running harness. The journal alone is enough to cancel one,
+    // Staged, blocked and suspended versions are not part of the running harness. The journal alone is enough to cancel one,
     // so a missing or damaged proposal cannot leave it open.
     private async Task<LearningProposal> CancelAsync(HarnessVersion version, IAgentRuntime runtime, string? actor,
         string? reason, CancellationToken ct)
     {
         var receipt = version.Application;
-        if (receipt.State is Staged or Blocked)
+        if (receipt.State is Staged or Blocked or Applied)
         {
             receipt = receipt with
             {
@@ -194,6 +200,12 @@ internal sealed class HarnessDeploymentService(
             return;
         }
 
+        // Without the analyzer the lesson cannot be verified, and retiring it would be permanent.
+        if (receipt.State == Applied && (lessons is null || !config.Learning.HarnessAnalyzerEnabled) &&
+            await learning.GetAsync(version.ProposalId, ct) is { HarnessEvolution.Lesson: { } applied } &&
+            applied.ExpiresAtUtc > DateTimeOffset.UtcNow)
+            throw new HarnessDeploymentConflictException("Roll back the applied lesson before disabling harness analysis.");
+
         LearningProposal? proposal = null;
         HarnessCandidateEdit edit;
         Func<bool>? lessonIsValid = null;
@@ -223,7 +235,10 @@ internal sealed class HarnessDeploymentService(
             else
                 logger?.LogError("Harness version {ProposalId} could not be verified in state {State}. Running the original harness: {Reason}",
                     version.ProposalId, receipt.State, ex.Message);
-            if (receipt.State is Applied or Blocked && proposal is not null && await CanRetireLessonAsync(proposal, version, runtime, ct))
+            // Do not record a final state for evidence that may be readable at the next startup.
+            if (ex.EvidenceUnreadable && receipt.State == Applied)
+                _suspendedId = version.ProposalId;
+            else if (receipt.State is Applied or Blocked && proposal is not null && await CanRetireLessonAsync(proposal, version, runtime, ct))
             {
                 receipt = receipt with { State = Retired, RestoredSnapshotId = runtime.CurrentHarnessSnapshotId };
                 _journal.Commit(version with { Application = receipt });
