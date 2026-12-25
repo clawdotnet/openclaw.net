@@ -467,6 +467,38 @@ public class SkillLoaderTests
     }
 
     [Fact]
+    public void LoadAll_WhenPluginCommandYamlExceedsParserDepth_ShouldLoadRemainingSkills()
+    {
+        var root = Path.Join(Path.GetTempPath(), $"openclaw-deep-command-{Guid.NewGuid():N}");
+        var commands = Path.Join(root, "commands");
+        var skillDir = Path.Join(commands, "valid-skill");
+        Directory.CreateDirectory(skillDir);
+        try
+        {
+            // Deeper than YamlDotNet's own limit, which throws before the conversion limit applies.
+            var nested = new string('[', 101) + new string(']', 101);
+            File.WriteAllText(Path.Join(commands, "a-deep.md"),
+                $"---\nname: a-deep\ndescription: Too deep\ntriggers:\n  {nested}\n---\nInstructions.\n");
+            File.WriteAllText(Path.Join(commands, "b-valid.md"),
+                "---\nname: b-valid\ndescription: Valid command\n---\nInstructions.\n");
+            File.WriteAllText(Path.Join(skillDir, "SKILL.md"),
+                "---\nname: valid-skill\ndescription: Valid skill\n---\nInstructions.\n");
+            var config = new SkillsConfig
+            {
+                Load = new SkillLoadConfig { IncludeBundled = false, IncludeManaged = false, IncludeWorkspace = false }
+            };
+
+            var skills = SkillLoader.LoadAll(config, workspacePath: null, NullLogger.Instance, [commands]);
+
+            Assert.Equal(["b-valid", "valid-skill"], skills.Select(skill => skill.Name).Order(StringComparer.Ordinal));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public void ParseSkillContent_YamlSelfReferencingAnchor_FailsGracefully()
     {
         var content = """

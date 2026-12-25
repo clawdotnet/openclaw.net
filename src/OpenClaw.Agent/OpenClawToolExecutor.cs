@@ -1312,7 +1312,8 @@ public sealed class OpenClawToolExecutor
                 failureMessage: $"Entrypoint '{entrypoint}' failed skill root validation.");
         }
 
-        var command = ResolveScriptCommand(script.AbsolutePath, out var commandArguments);
+        var command = ResolveScriptCommand(script.AbsolutePath,
+            string.Equals(_config.Execution.DefaultBackend, "local", StringComparison.OrdinalIgnoreCase), out var commandArguments);
         var allArguments = commandArguments.Concat(arguments).ToArray();
         var resolvedWorkingDirectory = ResolveSkillWorkingDirectory(skill, workingDirectory);
 
@@ -1498,17 +1499,37 @@ public sealed class OpenClawToolExecutor
         return candidate;
     }
 
-    private static string ResolveScriptCommand(string scriptAbsolutePath, out string[] prefixArguments)
+    private static string ResolveScriptCommand(string scriptAbsolutePath, bool runsLocally, out string[] prefixArguments)
     {
         var extension = Path.GetExtension(scriptAbsolutePath);
         if (extension.Equals(".ps1", StringComparison.OrdinalIgnoreCase))
         {
             prefixArguments = ["-NoProfile", "-File", scriptAbsolutePath];
-            return OperatingSystem.IsWindows() ? "pwsh" : "pwsh";
+            return SelectPowerShell(runsLocally && OperatingSystem.IsWindows(), ExecutableOnPath);
         }
 
         prefixArguments = [scriptAbsolutePath];
         return scriptAbsolutePath;
+    }
+
+    /// <summary>
+    /// Picks a PowerShell interpreter for <c>.ps1</c> skill entrypoints: <c>pwsh</c> (PowerShell 7+)
+    /// when available, falling back to Windows PowerShell <c>powershell.exe</c> on Windows so scripts
+    /// still run on hosts without PowerShell Core installed. Elsewhere, including on remote execution
+    /// backends whose <c>PATH</c> is unknown here, <c>pwsh</c> is always used.
+    /// </summary>
+    internal static string SelectPowerShell(bool runsOnLocalWindows, Func<string, bool> isOnPath)
+        => runsOnLocalWindows && !isOnPath("pwsh") && isOnPath("powershell") ? "powershell" : "pwsh";
+
+    private static bool ExecutableOnPath(string fileName)
+    {
+        // Local processes start without a shell, so a bare name never runs a .cmd or .bat wrapper on Windows.
+        var candidate = OperatingSystem.IsWindows() ? $"{fileName}.exe" : fileName;
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+
+        // Neither call throws for a malformed PATH entry.
+        return directories.Any(directory => File.Exists(Path.Join(directory, candidate)));
     }
 
     private static string NormalizeSkillExecOutput(string parseMode, string stdout, string stderr)

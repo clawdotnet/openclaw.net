@@ -257,6 +257,76 @@ public sealed class MetaInvocationStoreTests
         }
     }
 
+    [Fact]
+    public async Task MarkInterruptedInvocationsUncertainAsync_WhenItRacesLiveClaims_ShouldNeverThrowAndKeepRunsRunning()
+    {
+        var storagePath = CreateStoragePath();
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        try
+        {
+            using var liveStore = new MetaInvocationStore(storagePath, retentionDays: 30);
+            using var sweeperStore = new MetaInvocationStore(storagePath, retentionDays: 30);
+
+            var claimed = await liveStore.BeginOrGetAsync("caller", "key", "hash", cancellationToken);
+
+            // Two store instances over one ledger reproduce the cross-handle lease open that Windows
+            // reports as UnauthorizedAccessException: the sweep probes every Running record it did not
+            // lease itself, which includes the lease liveStore is still holding. Interleaving it with
+            // fresh claims keeps those probes landing on a held lease rather than on a file that was
+            // already released.
+            var sweep = Task.Run(async () =>
+            {
+                for (var index = 0; index < 20; index++)
+                    await sweeperStore.MarkInterruptedInvocationsUncertainAsync(cancellationToken);
+            }, cancellationToken);
+            var claims = Task.Run(async () =>
+            {
+                for (var index = 0; index < 20; index++)
+                    await liveStore.BeginOrGetAsync("caller", $"live-{index}", "hash", cancellationToken);
+            }, cancellationToken);
+
+            await Task.WhenAll(sweep, claims);
+
+            var existing = await sweeperStore.BeginOrGetAsync("caller", "key", "hash", cancellationToken);
+
+            Assert.Equal(MetaInvocationClaimKind.Existing, existing.Kind);
+            Assert.Equal(claimed.Record.InvocationId, existing.Record.InvocationId);
+            Assert.Equal(MetaInvocationStatus.Running, existing.Record.Status);
+        }
+        finally
+        {
+            Directory.Delete(storagePath, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task MarkInterruptedInvocationsUncertainAsync_WhenLeaseFileIsNotWritableOnUnix_ShouldReportTheFailure()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess, "Needs enforced Unix file permissions.");
+        var storagePath = CreateStoragePath();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            Guid invocationId;
+            using (var store = new MetaInvocationStore(storagePath, retentionDays: 30))
+                invocationId = (await store.BeginOrGetAsync("caller", "key", "hash", cancellationToken)).Record.InvocationId;
+            var ledger = Assert.Single(Directory.GetFiles(storagePath, "*.json", SearchOption.AllDirectories));
+            var lease = Path.Join(Path.GetDirectoryName(ledger), $"meta-invocation-{invocationId:N}.lease");
+            await File.WriteAllTextAsync(lease, "", cancellationToken);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(lease, UnixFileMode.UserRead);
+
+            using var sweeper = new MetaInvocationStore(storagePath, retentionDays: 30);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                sweeper.MarkInterruptedInvocationsUncertainAsync(cancellationToken));
+        }
+        finally
+        {
+            Directory.Delete(storagePath, recursive: true);
+        }
+    }
+
     private static string CreateStoragePath()
     {
         var path = Path.Join(Path.GetTempPath(), "openclaw-meta-invocation-store-tests", Guid.NewGuid().ToString("N"));
