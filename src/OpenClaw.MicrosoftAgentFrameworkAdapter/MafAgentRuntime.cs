@@ -371,7 +371,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
         try
         {
-            ChatClientAgent agent = CreateAgent(session, userMessage);
+            ChatClientAgent agent = CreateAgent(session, userMessage, turnCtx);
             AgentSession mafSession = await _sessionStateStore.LoadAsync(agent, session, sidecarHistoryHash, ct);
             var toolInvocations = new List<ToolInvocation>();
 
@@ -623,7 +623,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
         try
         {
-            ChatClientAgent agent = CreateAgent(session, userMessage);
+            ChatClientAgent agent = CreateAgent(session, userMessage, turnCtx);
             AgentSession mafSession = await _sessionStateStore.LoadAsync(agent, session, sidecarHistoryHash, ct);
 
             turnCtx.RecordHarnessHistory();
@@ -752,12 +752,12 @@ public sealed class MafAgentRuntime : IAgentRuntime
         }
     }
 
-    private ChatClientAgent CreateAgent(Session session, string? userMessage = null)
+    private ChatClientAgent CreateAgent(Session session, string userMessage, TurnContext turnCtx)
     {
         var tools = _toolExecutor.GetToolDeclarations(session)
             .Select(tool => _mafToolsByName[tool.Name])
             .ToArray();
-        return _agentFactory.Create(_chatClient, GetSystemPrompt(session, userMessage), tools);
+        return _agentFactory.Create(_chatClient, GetSystemPrompt(session, userMessage, turnCtx), tools);
     }
 
     private static IReadOnlyList<AITool> BuildMafTools(
@@ -916,11 +916,12 @@ public sealed class MafAgentRuntime : IAgentRuntime
         return options;
     }
 
-    private string GetSystemPrompt(Session session, string? userMessage = null)
+    private string GetSystemPrompt(Session session, string? userMessage = null, TurnContext? capture = null)
     {
         RetireInactiveLesson();
         if (_toolExecutor.GetAudienceProfile(session) is { IncludePrivateContext: false })
         {
+            HarnessCallCapture.RecordSkills(capture, []);
             var publicPrompt = AgentSystemPromptBuilder.ApplyResponseMode(
                 AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval, false), session.ResponseMode);
             return string.IsNullOrWhiteSpace(session.SystemPromptOverride)
@@ -932,6 +933,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
         lock (_skillGate)
         {
             systemPrompt = _systemPrompt;
+            IReadOnlyList<SkillDefinition>? projected = null;
 
             // Per-turn projection resolution: when a user message is available and any
             // loaded skill has projection contracts, resolve them to patch skill instructions
@@ -951,6 +953,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 if (hasProjectionSkills)
                 {
                     var effectiveSkills = ResolveSkillsForTurn(_loadedSkills, userMessage, out blockedRoutes, out var projectionPatches);
+                    projected = effectiveSkills;
                     var skillSection = SkillPromptBuilder.BuildIndex(effectiveSkills, _skillsConfig?.InstructionPrompt);
                     var basePrompt = AgentSystemPromptBuilder.BuildBaseSystemPrompt(_requireToolApproval);
                     systemPrompt = string.IsNullOrEmpty(skillSection) ? basePrompt : basePrompt + "\n" + skillSection;
@@ -959,6 +962,9 @@ public sealed class MafAgentRuntime : IAgentRuntime
                         systemPrompt += "\n\n[Skill Projection Patches]\n" + projectionPatches.Trim();
                 }
             }
+            if (capture?.HarnessEvidenceEnabled == true)
+                HarnessCallCapture.RecordSkills(capture, projected ?? (_metaSkillsEnabled
+                    ? _loadedSkills : _loadedSkills.Where(static s => s.Kind != SkillKind.Meta)));
         }
 
         systemPrompt = AgentSystemPromptBuilder.ApplyResponseMode(systemPrompt, session.ResponseMode);
@@ -3729,6 +3735,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
                 ChannelId = session.ChannelId
             };
             attribution?.AttachContext(summaryTurnContext);
+            HarnessCallCapture.RecordSkills(summaryTurnContext, []);
 
             var sw = Stopwatch.StartNew();
             var execution = await _llmExecutionService.GetResponseAsync(
@@ -3896,6 +3903,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
             HarnessSnapshotId = turnContext.HarnessSnapshotId,
             HarnessTurnId = turnContext.HarnessTurnId,
             HarnessCallOrdinal = turnContext.NextHarnessUsageOrdinal(),
+            HarnessExposure = HarnessCallCapture.Capture(turnContext, null).WithModel(execution.Response.ModelId),
             SessionId = session.Id,
             ChannelId = session.ChannelId,
             ProviderId = execution.ProviderId,

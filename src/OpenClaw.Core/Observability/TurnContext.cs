@@ -27,6 +27,19 @@ public sealed class TurnContext
     public string? HarnessTurnId { get; init; }
 
     public bool HarnessEvidenceEnabled { get; init; }
+    public IReadOnlyList<string>? HarnessVisibleSkillIds { get; private set; }
+
+    public void RecordHarnessSkillIndex(IEnumerable<string> visibleNames)
+    {
+        if (!HarnessEvidenceEnabled || HarnessVisibleSkillIds is not null)
+            return;
+
+        var ids = visibleNames.Take(Models.HarnessCallExposure.MaxEntries + 1)
+            .Select(Models.HarnessCallExposure.Digest).ToArray();
+        if (ids.Length <= Models.HarnessCallExposure.MaxEntries)
+            HarnessVisibleSkillIds = Array.AsReadOnly(ids);
+    }
+
     private int _harnessUsageCount;
     private int _harnessHistoryCount;
     private int _harnessAuditCount;
