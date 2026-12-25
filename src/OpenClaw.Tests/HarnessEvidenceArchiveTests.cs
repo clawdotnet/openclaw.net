@@ -87,6 +87,38 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task CaptureAsync_WhenReusedToolsetWasPushedOutOfTheAuditTail_ShouldStillResolveItsDetail()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var directory = Path.Join(_root, "audit");
+        var reused = Exposure(100, 0);
+        using (var log = new TurnTokenUsageAuditLog(Path.Join(directory, "turn-token-usage.jsonl")))
+        {
+            var other = new string('d', 32);
+            log.RecordTurn(Usage(snapshot.Id, other, 1) with { HarnessExposure = reused });
+            for (var call = 2; call <= 200; call++)
+                log.RecordTurn(Usage(snapshot.Id, other, call) with { HarnessExposure = Exposure(256, call) });
+            log.RecordTurn(Usage(snapshot.Id, TurnId, 1) with { HarnessExposure = reused });
+            log.RecordTurn(Usage(snapshot.Id, TurnId, 2) with { HarnessExposure = reused });
+        }
+        var lists = Path.Join(directory, "harness-toolsets.jsonl");
+        Assert.True(new FileInfo(lists).Length > TurnTokenUsageAuditLog.ToolsetTailBytes);
+        Assert.Equal(2, (await File.ReadAllLinesAsync(lists, Ct)).Count(line => line.Contains(reused.ToolsetSha256, StringComparison.Ordinal)));
+
+        using var audits = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), audits);
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(BuildSession(snapshot.Id), TurnId, Ct));
+
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        var detail = Assert.Single(run.Trace.Toolsets!);
+        Assert.Equal(reused.ToolsetSha256, detail.ToolsetSha256);
+        Assert.Equal(100, detail.Tools.Length);
+    }
+
+    [Fact]
     public async Task CaptureAsync_WhenCallDetailExceedsTheLimit_ShouldDropItAndRecordAGap()
     {
         using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
