@@ -4,7 +4,9 @@
     <Platform Name="x64" />
     <Platform Name="x86" />
   </Configurations>
-  <Folder Name="/eng/" />
+  <Folder Name="/eng/">
+    <Project Path="eng/OpenClaw.RecallWorker/OpenClaw.RecallWorker.csproj" />
+  </Folder>
   <Folder Name="/eng/nacos-live/">
     <Project Path="eng/nacos-live/NacosLiveAcceptance.csproj" />
   </Folder>

@@ -8,6 +8,7 @@
     <PackageTags>openclaw;ai;agent;testing;dotnet</PackageTags>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="OpenClaw.Tests" />
     <ProjectReference Include="..\OpenClaw.Client\OpenClaw.Client.csproj" />
     <ProjectReference Include="..\OpenClaw.Agent\OpenClaw.Agent.csproj" />
     <ProjectReference Include="..\OpenClaw.Core\OpenClaw.Core.csproj" />

@@ -1,0 +1,50 @@
+{
+  "id": "lp_recall_one",
+  "kind": "harness_change",
+  "status": "pending",
+  "title": "Recall one ranked note per turn",
+  "harnessEvolution": {
+    "component": "memory",
+    "applyMode": "manual_only",
+    "candidate": {
+      "payload": {
+        "baseSnapshotId": "hs_f265173cc334e087d3169b6018004574",
+        "evaluationSpecId": "recall-search-v1",
+        "isMultiComponent": false,
+        "edits": [
+          {
+            "applyMode": "config_patch",
+            "component": "memory",
+            "recall": {
+              "maxNotes": 1
+            }
+          }
+        ],
+        "expectedTransitions": [
+          {
+            "scenarioId": "contradiction",
+            "baseline": "fail",
+            "candidate": "pass"
+          },
+          {
+            "scenarioId": "dispatch",
+            "baseline": "fail",
+            "candidate": "pass"
+          },
+          {
+            "scenarioId": "superseded",
+            "baseline": "fail",
+            "candidate": "pass"
+          }
+        ],
+        "atRiskScenarioIds": [
+          "scope",
+          "tool-summary"
+        ]
+      },
+      "evaluatorVersion": "1",
+      "payloadDigest": "66abac9c0f3d6727ca75473f87d03edc9a9fe0411379240219f2dc4ed7448d20",
+      "evaluationSpecDigest": "f09615ae0601555567571abb6327b912bca25570d9686d840a85e9387f36b08c"
+    }
+  }
+}
