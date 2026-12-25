@@ -11,6 +11,12 @@ public sealed class LearningConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessIdentityEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HarnessEvidenceArchiveEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HarnessAnalyzerEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? HarnessAnalyzerDirectory { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessApplyEnabled { get; set; }
     public string? HarnessEvaluatorPublicKey { get; set; }
     public HarnessCandidateEvaluationSpec? HarnessCandidateEvaluation { get; set; }
@@ -169,6 +175,8 @@ public sealed class ManagedLearningSkillMetadata
 
 public sealed class HarnessEvolutionProposal
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessLesson? Lesson { get; init; }
     public HarnessCandidate? Candidate { get; init; }
     public string Component { get; init; } = HarnessEvolutionComponents.Unknown;
     public string? ChangeType { get; init; }

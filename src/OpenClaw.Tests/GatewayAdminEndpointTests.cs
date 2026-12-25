@@ -2731,6 +2731,111 @@ public sealed partial class GatewayAdminEndpointTests
     }
 
     [Fact]
+    public async Task HarnessArchive_WhenOperatorCapturesAndAddsFeedback_ShouldExposeASeparatedPrivateRun()
+    {
+        await using var harness = await CreateArchiveHarnessAsync(analyzer: false);
+        var ct = TestContext.Current.CancellationToken;
+        var session = await harness.Runtime.SessionManager.GetOrCreateByIdAsync("archive-session", "web", "operator", ct);
+        var turnId = new string('a', 32);
+        session.History.Add(new ChatTurn { Role = "user", Content = "Archived prompt", HarnessTurnId = turnId });
+        await harness.Runtime.SessionManager.PersistAsync(session, ct);
+        const string route = "/admin/harness/archive";
+
+        using var denied = await harness.Client.GetAsync(route, ct);
+        Assert.Equal(HttpStatusCode.Unauthorized, denied.StatusCode);
+
+        using var unknown = ArchiveRequest(HttpMethod.Post, route, harness.AuthToken,
+            JsonSerializer.Serialize(new CaptureHarnessEvidenceRequest(session.Id, new string('b', 32)),
+                CoreJsonContext.Default.CaptureHarnessEvidenceRequest));
+        using var unknownResponse = await harness.Client.SendAsync(unknown, ct);
+        Assert.Equal(HttpStatusCode.NotFound, unknownResponse.StatusCode);
+        Assert.False(Directory.Exists(Path.Join(harness.StoragePath, "harness-archive")));
+
+        using var create = ArchiveRequest(HttpMethod.Post, route, harness.AuthToken,
+            JsonSerializer.Serialize(new CaptureHarnessEvidenceRequest(session.Id, turnId), CoreJsonContext.Default.CaptureHarnessEvidenceRequest));
+        using var created = await harness.Client.SendAsync(create, ct);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var manifest = JsonSerializer.Deserialize(await created.Content.ReadAsStringAsync(ct), CoreJsonContext.Default.HarnessEvidenceManifest)!;
+        Assert.False(manifest.EvidenceComplete);
+        Assert.Contains("terminal_record_missing:" + turnId, manifest.Gaps);
+
+        using var feedback = ArchiveRequest(HttpMethod.Post, route + "/" + manifest.Id + "/feedback", harness.AuthToken,
+            JsonSerializer.Serialize(new AppendHarnessFeedbackRequest("Operator observed the missing response."),
+                CoreJsonContext.Default.AppendHarnessFeedbackRequest));
+        using var feedbackResponse = await harness.Client.SendAsync(feedback, ct);
+        Assert.Equal(HttpStatusCode.Created, feedbackResponse.StatusCode);
+
+        using var read = ArchiveRequest(HttpMethod.Get, route + "/" + manifest.Id, harness.AuthToken);
+        using var readResponse = await harness.Client.SendAsync(read, ct);
+        readResponse.EnsureSuccessStatusCode();
+        Assert.True(readResponse.Headers.CacheControl?.NoStore);
+        var run = JsonSerializer.Deserialize(await readResponse.Content.ReadAsStringAsync(ct), CoreJsonContext.Default.HarnessEvidenceRun)!;
+        Assert.Equal(manifest.TraceSha256, run.Manifest.TraceSha256);
+        Assert.Equal("Archived prompt", Assert.Single(run.Trace.History).Turn.Content);
+        Assert.Equal([HarnessEvidenceOutcomeKinds.Unknown, HarnessEvidenceOutcomeKinds.OperatorFeedback],
+            run.Outcomes.Select(outcome => outcome.Kind));
+
+        using var index = ArchiveRequest(HttpMethod.Get, route, harness.AuthToken);
+        using var indexResponse = await harness.Client.SendAsync(index, ct);
+        indexResponse.EnsureSuccessStatusCode();
+        var indexJson = await indexResponse.Content.ReadAsStringAsync(ct);
+        Assert.Contains(manifest.Id, indexJson);
+        Assert.DoesNotContain("Archived prompt", indexJson);
+    }
+
+    private static Task<GatewayTestHarness> CreateArchiveHarnessAsync(bool analyzer)
+    {
+        return CreateHarnessAsync(nonLoopbackBind: true, configureServices: (services, config) =>
+        {
+            config.Learning.HarnessAnalyzerEnabled = analyzer;
+            services.AddSingleton(_ => new HarnessEvidenceArchiveStore(Path.Join(config.Memory.StoragePath, "harness-archive")));
+            services.AddSingleton<IHarnessSnapshotStore>(_ => new FileHarnessSnapshotStore(Path.Join(config.Memory.StoragePath, "harness-snapshots")));
+            services.AddSingleton(_ => new ToolAuditLog(null));
+            services.AddSingleton<IRedactionPipeline>(_ => new RedactionPipeline([new BaselineSecretRedactor()]));
+            services.AddSingleton<HarnessEvidenceArchiveService>();
+        });
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task HarnessArchive_WhenAnalyzing_ShouldRequireOptInCsrfAndStrictScope(bool enabled)
+    {
+        await using var harness = await CreateArchiveHarnessAsync(enabled);
+        const string route = "/admin/harness/archive/analyze";
+        const string json = """{"sessionId":"scope","scenarioId":"fix","runIds":[],"path":"oracle"}""";
+        var ct = TestContext.Current.CancellationToken;
+        var (cookie, csrf) = await LoginAsync(harness.Client, harness.AuthToken);
+        using var noCsrf = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent(json) };
+        noCsrf.Headers.Add("Cookie", cookie);
+        using var denied = await harness.Client.SendAsync(noCsrf, ct);
+        Assert.Equal(enabled ? HttpStatusCode.Unauthorized : HttpStatusCode.MethodNotAllowed, denied.StatusCode);
+        using var request = new HttpRequestMessage(HttpMethod.Post, route) { Content = JsonContent(json) };
+        request.Headers.Add("Cookie", cookie);
+        request.Headers.Add(BrowserSessionAuthService.CsrfHeaderName, csrf);
+        using var response = await harness.Client.SendAsync(request, ct);
+        Assert.Equal(enabled ? HttpStatusCode.BadRequest : HttpStatusCode.MethodNotAllowed, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task HarnessArchive_WhenDisabled_ShouldLeaveRouteUnavailable()
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);
+        using var request = ArchiveRequest(HttpMethod.Get, "/admin/harness/archive", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    private static HttpRequestMessage ArchiveRequest(HttpMethod method, string path, string token, string? json = null)
+    {
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (json is not null)
+            request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        return request;
+    }
+
+    [Fact]
     public async Task AdminTrajectoryExport_ExportsJsonlAndAnonymizes()
     {
         await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);

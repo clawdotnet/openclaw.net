@@ -93,6 +93,8 @@ internal static class HarnessComparisonImport
                     Tags = ["harness_comparison", report.Mode]
                 }, ct);
             }
+            if (proposal.HarnessEvolution.Lesson is not null)
+                await learning.LinkLessonExperimentAsync(id, envelope, ct);
             return bundle;
         }
         finally
