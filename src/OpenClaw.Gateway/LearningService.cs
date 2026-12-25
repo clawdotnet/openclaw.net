@@ -5,6 +5,7 @@ using System.Text;
 using Microsoft.Extensions.AI;
 using OpenClaw.Agent;
 using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 using OpenClaw.Core.Pipeline;
 using OpenClaw.Gateway.Mcp;
@@ -1846,6 +1847,10 @@ Use it when repeated requests resemble the sessions that produced this draft.
             .Replace("\\", "\\\\", StringComparison.Ordinal)
             .Replace("\"", "\\\"", StringComparison.Ordinal);
 
+    internal async Task<bool> MatchesLessonAsync(HarnessComparisonReport report, HarnessLesson lesson, CancellationToken ct)
+        => report.Recovery is null || _candidateValidation is not null &&
+            HarnessLessonService.MatchesBase(report, lesson, await _candidateValidation.LoadSnapshotAsync(report.BaseSnapshotId, ct));
+
     internal async Task LinkLessonExperimentAsync(string id, HarnessComparisonEnvelope signed, CancellationToken ct)
     {
         using var _ = await LockProposalsAsync(ct);
@@ -1853,12 +1858,17 @@ Use it when repeated requests resemble the sessions that produced this draft.
         if (current?.HarnessEvolution is not { Lesson: { } lesson } harness ||
             signed.Report.CandidateDigest != harness.Candidate?.PayloadDigest || signed.Report.ProposalId != id)
             throw new InvalidDataException("Lesson changed while importing evidence.");
-        if (lesson.SupportingExperimentIds.Contains(signed.Digest) || lesson.ContraryExperimentIds.Contains(signed.Digest))
+        if (lesson.Experiments.Any(e => e.Digest == signed.Digest))
             return;
 
-        var updated = HarnessLessonService.Supports(signed.Report, lesson)
-            ? lesson with { SupportingExperimentIds = [.. lesson.SupportingExperimentIds, signed.Digest] }
-            : lesson with { ContraryExperimentIds = [.. lesson.ContraryExperimentIds, signed.Digest] };
+        var updated = lesson with { Experiments = [.. lesson.Experiments, HarnessLessonService.Summary(signed, lesson)] };
+        if (signed.Report.Recovery is not null)
+        {
+            if (!HarnessRecoveryGate.Supports(signed.Report, lesson.ScenarioId))
+                updated = updated with { ContraryExperimentIds = [.. lesson.ContraryExperimentIds, signed.Digest] };
+            else if (signed.Report.Recovery.Holdout is not null)
+                updated = updated with { SupportingExperimentIds = [.. lesson.SupportingExperimentIds, signed.Digest] };
+        }
         var copy = CopyHarnessEvolution(harness, lesson: updated);
         await _proposalStore.SaveProposalAsync(CopyProposal(current, harnessEvolution: copy), ct);
     }

@@ -33,7 +33,12 @@ public sealed record HarnessComparisonReport(
     string Mode,
     string Completion,
     string Verdict,
-    HarnessScenarioPair[] Scenarios);
+    HarnessScenarioPair[] Scenarios)
+{
+    // Omission preserves the canonical bytes and signatures of earlier v1 comparisons.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessRecoveryEvidence? Recovery { get; init; }
+}
 
 /// <summary>The signature covers the domain-separated canonical report digest.</summary>
 public sealed record HarnessComparisonEnvelope(HarnessComparisonReport Report, string Digest, string? Signature);

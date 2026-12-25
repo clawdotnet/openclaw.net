@@ -4630,10 +4630,25 @@
             return `<div class="muted">Component: ${escapeHtml(harness.component || 'unknown')} · Apply: ${escapeHtml(harness.applyMode || 'manual_only')} · Regression: ${escapeHtml((harness.regressionCategories || []).join(', ') || 'none')}</div>`;
         }
 
+        function renderLessonEvidence(lesson) {
+            if (!lesson) return '';
+            const studies = lesson.experiments || [];
+            const supporting = (lesson.sources || []).filter(s => s.supporting).length;
+            const contrary = (lesson.sources || []).filter(s => s.contrary).length;
+            const rows = studies.map(e => [e.evidenceClass, e.verdict, e.runtime, e.model, e.family,
+                e.tool, e.fault, e.costUsd == null ? 'unknown cost' : '$' + e.costUsd, e.digest].filter(Boolean).join(' · '));
+            return `<h4>Lesson evidence</h4>
+                <div>${escapeHtml(lesson.scenarioId)} · expires ${escapeHtml(lesson.expiresAtUtc)}</div>
+                <div>${supporting} supporting turns · ${contrary} contrary turns</div>
+                <div>Only sealed recovery evidence can qualify for application. Contrary behavioral results block deployment.</div>
+                ${renderLearningList('Signed comparisons', rows)}`;
+        }
+
         function renderHarnessEvolutionDetail(proposal) {
             const harness = proposal?.harnessEvolution;
             if (!harness) return '';
             return `<h3>Harness Evolution</h3>
+                ${renderLessonEvidence(harness.lesson)}
                 <div class="muted">Component: ${escapeHtml(harness.component || 'unknown')} · Apply mode: ${escapeHtml(harness.applyMode || 'manual_only')} · Auto-applicable: ${escapeHtml(String(Boolean(harness.isAutoApplicable)))}</div>
                 <div class="muted">Failure mode: ${escapeHtml(harness.failureMode || 'not recorded')}</div>
                 <div class="muted">Proposed change: ${escapeHtml(harness.proposedChange || 'not recorded')}</div>
