@@ -116,7 +116,8 @@ internal static class CoreServicesExtensions
                 var webRoot = sp.GetRequiredService<IWebHostEnvironment>().WebRootPath;
                 var dashboardRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "dashboard");
                 var servedRoots = string.IsNullOrEmpty(webRoot) ? new[] { dashboardRoot } : [webRoot, dashboardRoot];
-                return new HarnessEvidenceArchiveStore(archivePath, servedRoots: servedRoots);
+                return new HarnessEvidenceArchiveStore(archivePath, servedRoots: servedRoots,
+                    logger: sp.GetRequiredService<ILogger<HarnessEvidenceArchiveStore>>());
             });
             if (archiveEnabled)
                 services.AddSingleton<HarnessEvidenceArchiveService>();

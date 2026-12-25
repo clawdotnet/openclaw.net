@@ -109,6 +109,22 @@ public static class SkillLoader
         return discovered.ContainsKey(name);
     }
 
+    internal static bool HasOtherManagedSkill(string name, string root, string target, SkillLoadConfig config, ILogger logger)
+    {
+        if (!config.IncludeManaged || !TryDirectoryExists(root))
+            return false;
+
+        var claimed = false;
+        var discovered = new Dictionary<string, SkillDefinition>(StringComparer.OrdinalIgnoreCase);
+        ScanDirectory(root, SkillSource.Managed, discovered, logger, config.ScanSubdirectories, skill =>
+        {
+            if (string.Equals(skill.Name, name, StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(Path.GetFullPath(skill.Location), target, StringComparison.Ordinal))
+                claimed = true;
+        });
+        return claimed;
+    }
+
     private static void ScanHigherPrecedenceSources(SkillsConfig config, string? workspacePath,
         IReadOnlyList<string>? pluginSkillDirs, Dictionary<string, SkillDefinition> skills, ILogger logger)
     {
@@ -227,7 +243,8 @@ public static class SkillLoader
         SkillSource source,
         Dictionary<string, SkillDefinition> results,
         ILogger logger,
-        bool scanSubdirectories = false)
+        bool scanSubdirectories = false,
+        Action<SkillDefinition>? onDiscovered = null)
     {
         try
         {
@@ -245,6 +262,7 @@ public static class SkillLoader
                     if (TryParseSkillFile(rootSkillFile, rootDir, source, out var skill, out var errorCode) && skill is not null)
                     {
                         results[skill.Name] = skill;
+                        onDiscovered?.Invoke(skill);
                     }
                     else
                     {
@@ -295,6 +313,7 @@ public static class SkillLoader
                     {
                         // Higher precedence sources overwrite lower ones
                         results[skill.Name] = skill;
+                        onDiscovered?.Invoke(skill);
                     }
                     else
                     {
