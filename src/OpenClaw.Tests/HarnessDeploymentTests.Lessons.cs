@@ -418,6 +418,125 @@ public sealed partial class HarnessDeploymentTests
         Assert.Equal("retired", (await _learning.GetAsync(proposal.Id, Ct))!.HarnessApplication!.State);
     }
 
+    private async Task<(LearningProposal Proposal, HarnessApplyRequest Binding, HarnessAnalysisRequest Scope)> ApplyLessonAsync(
+        HarnessEvidenceArchiveStore archive, HarnessLessonService analyzer)
+    {
+        var runtime = Start(lessons: analyzer);
+        var scope = await ScopeAsync(archive, runtime);
+        var proposal = (await analyzer.AnalyzeAsync(scope, runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal);
+        await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        await Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct);
+        var active = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(active, Ct);
+        Assert.Single(active.LoadedSkills);
+        return (proposal, binding, scope);
+    }
+
+    private async Task<string> StateAsync(string id) => (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State;
+
+    [Theory]
+    [InlineData("archive")]
+    [InlineData("run")]
+    [InlineData("trace")]
+    public async Task ActivateAsync_WhenLessonEvidenceIsTemporarilyUnreadable_ShouldResumeOnceRestored(string missing)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var (proposal, _, scope) = await ApplyLessonAsync(archive, analyzer);
+        var path = missing switch
+        {
+            "archive" => Path.Join(_root, "archive"),
+            "run" => Path.Join(_root, "archive", scope.RunIds[0]),
+            _ => Path.Join(_root, "archive", scope.RunIds[0], "trace.json")
+        };
+        var moved = Path.Join(_root, "moved");
+        Directory.Move(path, moved);
+
+        var suspended = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(suspended, Ct);
+        Assert.Empty(suspended.LoadedSkills);
+        Assert.Equal(HarnessApplicationStates.Applied, await StateAsync(proposal.Id));
+
+        Directory.Move(moved, path);
+        var resumed = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(resumed, Ct);
+        Assert.Single(resumed.LoadedSkills);
+        Assert.Equal(HarnessApplicationStates.Applied, await StateAsync(proposal.Id));
+    }
+
+    [Fact]
+    public async Task ChangeAsync_WhenLessonEvidenceIsUnreadable_ShouldRollBackTheSuspendedLesson()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var (proposal, _, _) = await ApplyLessonAsync(archive, analyzer);
+        var path = Path.Join(_root, "archive");
+        var moved = Path.Join(_root, "moved");
+        Directory.Move(path, moved);
+        var suspended = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(suspended, Ct);
+
+        var rolledBack = await Deployment.ChangeAsync(proposal.Id, null, true, suspended, "operator", Ct);
+
+        Assert.Equal(HarnessApplicationStates.RolledBack, rolledBack.HarnessApplication!.State);
+        Directory.Move(moved, path);
+        var restarted = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(restarted, Ct);
+        Assert.Empty(restarted.LoadedSkills);
+        Assert.False(Deployment.HasOpenVersion());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ActivateAsync_WhenAnalyzerDisabledWithAppliedLesson_ShouldRefuseAndKeepLesson(bool registered)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var (proposal, _, _) = await ApplyLessonAsync(archive, analyzer);
+        _config.Learning.HarnessAnalyzerEnabled = false;
+        var disabled = Start(lessons: registered ? analyzer : null);
+        var error = await Assert.ThrowsAsync<HarnessDeploymentConflictException>(() => Deployment.ActivateAsync(disabled, Ct));
+        Assert.Contains("Roll back the applied lesson", error.Message);
+        Assert.Equal(HarnessApplicationStates.Applied, await StateAsync(proposal.Id));
+
+        _config.Learning.HarnessAnalyzerEnabled = true;
+        var enabled = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(enabled, Ct);
+        Assert.Single(enabled.LoadedSkills);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ActivateAsync_WhenUnrelatedBundleHasTheComparisonTag_ShouldKeepLessonApplied(bool addAfterApply)
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var runtime = Start(lessons: analyzer);
+        var proposal = (await analyzer.AnalyzeAsync(await ScopeAsync(archive, runtime), runtime, Ct))!;
+        var binding = await ImportAsync(runtime, proposal);
+        await _learning.ApproveAsync(proposal.Id, runtime, Ct);
+        if (!addAfterApply)
+            await AddNotesAsync();
+        await Deployment.ChangeAsync(proposal.Id, binding, false, runtime, "operator", Ct);
+        await Deployment.ActivateAsync(Start(lessons: analyzer), Ct);
+        if (addAfterApply)
+            await AddNotesAsync();
+
+        var restarted = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(restarted, Ct);
+
+        Assert.Single(restarted.LoadedSkills);
+        Assert.Equal(HarnessApplicationStates.Applied, await StateAsync(proposal.Id));
+
+        async Task AddNotesAsync() => await _evidence.CreateAsync(new EvidenceBundle
+        {
+            Id = "evb_review_notes", LearningProposalId = proposal.Id, Title = "Review notes", Tags = ["harness_comparison"]
+        }, Ct);
+    }
+
     [Theory]
     [InlineData("failure", "When read_file fails")]
     [InlineData("timeout", "When read_file times out")]

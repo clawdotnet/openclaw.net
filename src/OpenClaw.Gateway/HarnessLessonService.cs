@@ -166,12 +166,19 @@ internal sealed class HarnessLessonService(
         HarnessEvidenceManifest[] manifests;
         try
         {
+            // Sources are kept until the lesson expires, so a missing one means that the archive is unavailable or damaged.
+            if (_clock.GetUtcNow() < lesson.ExpiresAtUtc)
+            {
+                var retained = (await archive.ListAsync(ct)).Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+                if (!lesson.Sources.All(source => retained.Contains(source.RunId)))
+                    throw Unreadable();
+            }
             (input, manifests) = await ResolveAsync(new(session, lesson.Sources.Select(m => m.RunId).ToArray(),
                 lesson.ScenarioId), runtime, ct);
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException or UnauthorizedAccessException)
         {
-            throw Conflict();
+            throw Unreadable();
         }
         var diagnosis = HarnessDiagnosis.Analyze(input) ?? throw Conflict();
         var expected = Describe(input, manifests, diagnosis) with
@@ -184,22 +191,23 @@ internal sealed class HarnessLessonService(
             throw Conflict();
 
         // Recompute from the complete set of signed imports. A retry after a partial import cannot hide a loss.
-        var imports = await evidence.ListAsync(new()
+        // Operators can add bundles with this tag and append items. Only the signed report a bundle was created for counts.
+        var imports = (await evidence.ListAsync(new()
         {
-            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = MaxExperiments + 1
-        }, ct);
+            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = 5000
+        }, ct)).Select(bundle => (Bundle: bundle, Signed: HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report =>
+            bundle.Id == "evb_" + report.Digest &&
+            HarnessComparison.Verify(report, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier))))
+            .Where(import => import.Signed is not null).ToArray();
         var snapshot = await validation.LoadSnapshotAsync(input.SnapshotId, ct);
-        if (lesson.Experiments is not { Length: > 0 and <= MaxExperiments } || imports.Count != lesson.Experiments.Length ||
+        if (lesson.Experiments is not { Length: > 0 and <= MaxExperiments } || imports.Length != lesson.Experiments.Length ||
             lesson.SupportingExperimentIds.Distinct().Count() != lesson.SupportingExperimentIds.Length ||
             lesson.Experiments.Count(e => e.EvidenceClass == "sealed") != lesson.SupportingExperimentIds.Length)
             throw Conflict();
-        foreach (var bundle in imports)
+        foreach (var (bundle, report) in imports)
         {
-            // Operators can append items to the bundle. Only the signed report it was created for counts.
-            if (HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report => bundle.Id == "evb_" + report.Digest &&
-                    HarnessComparison.Verify(report, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier))
-                    is not { } signed ||
-                !MatchesBase(signed.Report, lesson, snapshot) ||
+            var signed = report!;
+            if (!MatchesBase(signed.Report, lesson, snapshot) ||
                 !lesson.Experiments.Contains(Summary(signed, lesson)) ||
                 (signed.Report.Recovery?.Holdout is not null) != lesson.SupportingExperimentIds.Contains(signed.Digest) ||
                 signed.Report.Recovery is not null && !HarnessRecoveryGate.Supports(signed.Report, lesson.ScenarioId) ||
@@ -225,6 +233,9 @@ internal sealed class HarnessLessonService(
         };
         return () => config.Learning.HarnessAnalyzerEnabled && !Volatile.Read(ref revoked) && _clock.GetUtcNow() < lesson.ExpiresAtUtc;
     }
+
+    private static HarnessDeploymentConflictException Unreadable() =>
+        new("The archived evidence for the lesson cannot be read.") { EvidenceUnreadable = true };
 
     private static HarnessDeploymentConflictException Conflict() =>
         new("Lesson requires complete, current, matching archive evidence and sealed recovery evidence without contrary experiments.");

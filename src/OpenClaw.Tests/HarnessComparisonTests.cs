@@ -29,14 +29,14 @@ public sealed class HarnessComparisonTests : IDisposable
 
     private static HarnessExperiment Experiment(HarnessEvaluationScenario[] scenarios,
         HarnessEvaluationBudget? budget = null, HarnessEvaluationModel? live = null, HarnessCandidateEdit? edit = null,
-        HarnessCandidateSkill? existingSkill = null)
+        HarnessCandidateSkill? existingSkill = null, string existingSkillDirectory = "fixture")
     {
         var recall = new MemoryRecallConfig { Enabled = true, MaxNotes = 2 };
         var builder = new HarnessSnapshotBuilder("native").AddSetting("memory.recall", HarnessCanonicalJson.Canonicalize(
             JsonSerializer.Serialize(recall, CoreJsonContext.Default.MemoryRecallConfig)));
         if (existingSkill is not null)
         {
-            var skill = SkillLoader.PreviewTextManagedSkill(existingSkill.Markdown, "fixture", new SkillsConfig(), NullLogger.Instance)!;
+            var skill = SkillLoader.PreviewTextManagedSkill(existingSkill.Markdown, existingSkillDirectory, new SkillsConfig(), NullLogger.Instance)!;
             builder.AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions);
         }
         var snapshot = builder.Build();
@@ -92,6 +92,19 @@ public sealed class HarnessComparisonTests : IDisposable
 
         Assert.Equal("complete", report.Completion);
         Assert.Equal("unscored", Assert.Single(report.Scenarios).Candidate.Outcome);
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenExistingSkillExpandsItsDirectory_ShouldRejectUnsupportedBaseline()
+    {
+        var baseline = new HarnessCandidateSkill("short", "---\nname: short\ndescription: Short answer\n---\nLook in {baseDir}.");
+        var candidate = baseline with { Markdown = "---\nname: short\ndescription: Short answer\n---\nRespond briefly." };
+        var scenario = new HarnessEvaluationScenario("text", "fresh", Input with { SkillName = "short" });
+        var edit = new HarnessCandidateEdit { Component = "skills", ApplyMode = "skill_update", Skill = candidate };
+        var experiment = Experiment([scenario], edit: edit, existingSkill: baseline, existingSkillDirectory: _root);
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => HarnessComparisonRunner.RunAsync(experiment, ct: Ct));
+        Assert.Equal("Invalid text skill.", error.Message);
     }
 
     [Fact]
