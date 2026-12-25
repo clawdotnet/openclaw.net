@@ -28,7 +28,7 @@ The learning queue can contain several proposal kinds:
 | `profile_update` | Suggests stable user-profile facts, preferences, or project context. | Applies the reviewed profile update. |
 | `skill_draft` | Suggests a managed `SKILL.md` draft from repeated successful work. | Installs a managed learning skill after validation. |
 | `automation_suggestion` | Suggests a disabled automation draft or records a learning-only automation idea. | Saves only reviewable disabled drafts; low-quality signals stay learning-only. |
-| `harness_change` | Suggests review-first improvements to harness behavior. | Manual-only approval; does not silently mutate harness configuration. |
+| `harness_change` | Suggests review-first improvements to harness behavior. | Approval records review. [Explicit deployment](HARNESS_EVOLUTION.md#explicit-deployment) is opt-in and requires a separate operator action. |
 
 The common review flow is:
 
@@ -100,7 +100,7 @@ Set `OpenClaw:Learning:HarnessIdentityEnabled` to `true` to record harness defin
 
 Operators can [compare typed harness candidates](HARNESS_COMPARISON.md) and import signed reports as evidence linked by learning proposal ID. An evidence import leaves the review status unchanged.
 
-The [sealed recall experiment](SEALED_RECALL.md) keeps its signed acceptance record in the evaluator account. A search pilot or ordinary comparison cannot authorize application.
+The [sealed recall experiment](SEALED_RECALL.md) keeps its signed acceptance record in the evaluator account. A search pilot or ordinary comparison cannot authorize a recall patch. Only a signed acceptance can accompany the operator’s explicit apply request.
 
 ## Relationship To Harness Tests
 

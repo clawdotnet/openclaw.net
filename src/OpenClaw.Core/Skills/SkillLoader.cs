@@ -24,6 +24,18 @@ public static class SkillLoader
         string? workspacePath,
         ILogger logger,
         IReadOnlyList<string>? pluginSkillDirs = null)
+        => LoadAll(config, workspacePath, logger, pluginSkillDirs, allowDeployedConflict: false);
+
+    /// <summary>
+    /// Set <paramref name="allowDeployedConflict"/> only to list or remove skills. Runtime loads must refuse
+    /// a skill that replaces the deployed one.
+    /// </summary>
+    internal static List<SkillDefinition> LoadAll(
+        SkillsConfig config,
+        string? workspacePath,
+        ILogger logger,
+        IReadOnlyList<string>? pluginSkillDirs,
+        bool allowDeployedConflict)
     {
         if (!config.Enabled)
         {
@@ -67,6 +79,19 @@ public static class SkillLoader
                 continue;
 
             eligible.Add(skill);
+        }
+
+        if (config.DeployedSkill is { } deployed)
+        {
+            var index = eligible.FindIndex(s => string.Equals(s.Name, deployed.Name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+                eligible.Add(deployed);
+            else if (eligible[index].Source == SkillSource.Managed && eligible[index].Location == deployed.Location)
+                eligible[index] = deployed;
+            else if (allowDeployedConflict)
+                logger.LogWarning("A different skill owns the deployed name '{Skill}'. Listing the discovered skill.", deployed.Name);
+            else
+                throw new InvalidOperationException("A different skill now owns the deployed name.");
         }
 
         logger.LogInformation("Loaded {Count} eligible skills from {Total} discovered",
@@ -179,10 +204,7 @@ public static class SkillLoader
                 }
             }
 
-            if (!Path.IsPathRooted(normalized))
-                normalized = Path.GetFullPath(normalized);
-
-            return normalized;
+            return Path.GetFullPath(normalized);
         }
         catch (Exception ex) when (IsPathException(ex))
         {

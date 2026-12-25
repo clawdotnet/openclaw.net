@@ -9,6 +9,9 @@ namespace OpenClaw.Core.Skills;
 /// </summary>
 public sealed class SkillsConfig
 {
+    // Installed once before the Gateway starts serving turns. Never bound from configuration.
+    internal SkillDefinition? DeployedSkill;
+
     /// <summary>Master toggle for the skills system.</summary>
     public bool Enabled { get; set; } = true;
 
