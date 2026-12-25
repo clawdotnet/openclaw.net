@@ -333,6 +333,7 @@ internal sealed class HarnessEvidenceArchiveService(
         HarnessSnapshotId = audit.HarnessSnapshotId,
         ToolName = Clean(audit.ToolName),
         AuditOrdinal = audit.HarnessAuditOrdinal,
+        ReadOperation = audit.ReadOperation is { } op && op.IsValidFor(audit.ToolName) ? op : null,
         HarnessResult = !audit.Failed && !audit.TimedOut && audit.HarnessResult is { } result &&
             result.IsValidFor(audit.ToolName) ? result : null,
         TimestampUtc = audit.TimestampUtc,

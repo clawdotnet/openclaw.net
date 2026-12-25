@@ -42,6 +42,18 @@ public sealed record HarnessEvidenceTrace
 
 public sealed record HarnessEvidenceHistory(int Position, ChatTurn Turn);
 
+/// <summary>Opaque within a single turn. CallOrdinal identifies the model request that preceded dispatch.</summary>
+public sealed record HarnessReadOperation(string Id, int CallOrdinal)
+{
+    internal bool IsValidFor(string tool) => tool is "read_file" or "web_fetch" && CallOrdinal > 0 &&
+        Id is { Length: 32 } && Id.All(char.IsAsciiHexDigitLower);
+}
+
+public sealed record HarnessReadStep(int AuditOrdinal, string Tool, string Outcome, string? Coverage,
+    int? Operation, int? CallOrdinal, int? RecoveredBy);
+
+public sealed record HarnessReadComparison(HarnessReadStep[] Left, HarnessReadStep[] Right, int? FirstDifference);
+
 public sealed record HarnessEvidenceToolAudit
 {
     public required string InvocationId { get; init; }
@@ -50,6 +62,8 @@ public sealed record HarnessEvidenceToolAudit
     public required string ToolName { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public HarnessToolEvidence? HarnessResult { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessReadOperation? ReadOperation { get; init; }
     public int? AuditOrdinal { get; init; }
     public required DateTimeOffset TimestampUtc { get; init; }
     public double DurationMs { get; init; }

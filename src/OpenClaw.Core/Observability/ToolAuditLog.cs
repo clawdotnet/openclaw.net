@@ -15,6 +15,8 @@ public sealed record ToolAuditEntry
     public int? HarnessAuditOrdinal { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public Models.HarnessToolEvidence? HarnessResult { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Models.HarnessReadOperation? ReadOperation { get; init; }
     /// <summary>Set when a built-in read returned an error as text: failure, timeout or denied.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedOutcome { get; init; }

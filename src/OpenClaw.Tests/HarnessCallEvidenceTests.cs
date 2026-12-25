@@ -52,6 +52,7 @@ public sealed class HarnessCallEvidenceTests
             using var audit = new ToolAuditLog(null);
             var executor = new OpenClawToolExecutor([file], 5, false, [], [], auditLog: audit);
             var turn = new TurnContext { HarnessTurnId = "turn", HarnessEvidenceEnabled = true };
+            turn.NextHarnessUsageOrdinal();
             var session = new Session { Id = "session", ChannelId = "test", SenderId = "user" };
             async Task<string?> Read(int start, int count)
             {
@@ -69,10 +70,14 @@ public sealed class HarnessCallEvidenceTests
                 value => Assert.Equal("partial", value),
                 value => Assert.Equal("partial", value),
                 value => Assert.Null(value));
+            var operation = Assert.Single(audit.SnapshotRecent().Select(a => a.ReadOperation).Distinct());
+            Assert.Equal(1, operation!.CallOrdinal);
             var missing = JsonSerializer.Serialize(new { path = Path.Join(root.FullName, "missing") });
             var result = await executor.ExecuteAsync(file.Name, missing, "missing", session, turn, false, null, Ct);
-            Assert.Null(Assert.Single(audit.SnapshotRecent(), a =>
-                a.HarnessInvocationId == result.Invocation.HarnessInvocationId).HarnessResult);
+            var failure = Assert.Single(audit.SnapshotRecent(), a =>
+                a.HarnessInvocationId == result.Invocation.HarnessInvocationId);
+            Assert.Null(failure.HarnessResult);
+            Assert.NotEqual(operation.Id, failure.ReadOperation!.Id);
         }
         finally
         {
