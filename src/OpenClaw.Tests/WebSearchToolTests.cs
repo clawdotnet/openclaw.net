@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using OpenClaw.Agent.Tools;
@@ -69,6 +70,58 @@ public sealed class WebSearchToolTests
         var result = await tool.ExecuteAsync("""{"query":"q"}""", TestContext.Current.CancellationToken);
 
         Assert.StartsWith("Error:", result, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CreateHttpClient_WhenProviderIsKeenable_ShouldNotSendTheKeyToARedirectTarget()
+    {
+        using var origin = StartListener();
+        using var target = StartListener();
+        var ct = TestContext.Current.CancellationToken;
+        var location = $"http://localhost:{((IPEndPoint)target.LocalEndpoint).Port}/";
+        var serve = RespondOnceAsync(origin, $"HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ct);
+
+        using var client = WebSearchTool.CreateHttpClient("Keenable");
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{((IPEndPoint)origin.LocalEndpoint).Port}/");
+        request.Headers.Add("X-API-Key", "test-key");
+        using var response = await client.SendAsync(request, ct);
+        await serve;
+
+        Assert.Equal(HttpStatusCode.TemporaryRedirect, response.StatusCode);
+        Assert.False(target.Pending());
+    }
+
+    [Fact]
+    public async Task CreateHttpClient_WhenProviderIsNotKeenable_ShouldStillFollowRedirects()
+    {
+        using var origin = StartListener();
+        using var target = StartListener();
+        var ct = TestContext.Current.CancellationToken;
+        var location = $"http://127.0.0.1:{((IPEndPoint)target.LocalEndpoint).Port}/";
+        var redirect = RespondOnceAsync(origin, $"HTTP/1.1 307 Temporary Redirect\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ct);
+        var final = RespondOnceAsync(target, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", ct);
+
+        using var client = WebSearchTool.CreateHttpClient("tavily");
+        using var response = await client.GetAsync($"http://127.0.0.1:{((IPEndPoint)origin.LocalEndpoint).Port}/", ct);
+        await Task.WhenAll(redirect, final);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    private static TcpListener StartListener()
+    {
+        var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        return listener;
+    }
+
+    private static async Task RespondOnceAsync(TcpListener listener, string response, CancellationToken ct)
+    {
+        using var connection = await listener.AcceptTcpClientAsync(ct);
+        await using var stream = connection.GetStream();
+        var buffer = new byte[4096];
+        _ = await stream.ReadAsync(buffer, ct);
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(response), ct);
     }
 
     private static WebSearchTool CreateTool(string? provider, HttpMessageHandler handler)

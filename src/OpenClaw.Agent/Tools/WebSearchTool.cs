@@ -21,8 +21,15 @@ public sealed class WebSearchTool : ITool, IDisposable
     public WebSearchTool(WebSearchConfig config, HttpClient? httpClient = null)
     {
         _config = config;
-        _http = httpClient ?? HttpClientFactory.Create();
+        _http = httpClient ?? CreateHttpClient(config.Provider);
     }
+
+    /// <summary>
+    /// Keenable's key travels in a custom header, which .NET keeps when it follows a
+    /// redirect to another host, so redirects are off for that provider.
+    /// </summary>
+    internal static HttpClient CreateHttpClient(string provider)
+        => HttpClientFactory.Create(allowAutoRedirect: !string.Equals(provider, "keenable", StringComparison.OrdinalIgnoreCase));
 
     public string Name => "web_search";
     public string Description =>
