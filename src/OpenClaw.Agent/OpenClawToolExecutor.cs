@@ -1312,7 +1312,8 @@ public sealed class OpenClawToolExecutor
                 failureMessage: $"Entrypoint '{entrypoint}' failed skill root validation.");
         }
 
-        var command = ResolveScriptCommand(script.AbsolutePath, out var commandArguments);
+        var command = ResolveScriptCommand(script.AbsolutePath,
+            string.Equals(_config.Execution.DefaultBackend, "local", StringComparison.OrdinalIgnoreCase), out var commandArguments);
         var allArguments = commandArguments.Concat(arguments).ToArray();
         var resolvedWorkingDirectory = ResolveSkillWorkingDirectory(skill, workingDirectory);
 
@@ -1498,13 +1499,13 @@ public sealed class OpenClawToolExecutor
         return candidate;
     }
 
-    private static string ResolveScriptCommand(string scriptAbsolutePath, out string[] prefixArguments)
+    private static string ResolveScriptCommand(string scriptAbsolutePath, bool runsLocally, out string[] prefixArguments)
     {
         var extension = Path.GetExtension(scriptAbsolutePath);
         if (extension.Equals(".ps1", StringComparison.OrdinalIgnoreCase))
         {
             prefixArguments = ["-NoProfile", "-File", scriptAbsolutePath];
-            return ResolvePowerShellExecutable();
+            return SelectPowerShell(runsLocally && OperatingSystem.IsWindows(), ExecutableOnPath);
         }
 
         prefixArguments = [scriptAbsolutePath];
@@ -1514,17 +1515,11 @@ public sealed class OpenClawToolExecutor
     /// <summary>
     /// Picks a PowerShell interpreter for <c>.ps1</c> skill entrypoints: <c>pwsh</c> (PowerShell 7+)
     /// when available, falling back to Windows PowerShell <c>powershell.exe</c> on Windows so scripts
-    /// still run on hosts without PowerShell Core installed. On non-Windows, <c>pwsh</c> is the only
-    /// interpreter and a missing install surfaces as a clear Process.Start error.
+    /// still run on hosts without PowerShell Core installed. Elsewhere, including on remote execution
+    /// backends whose <c>PATH</c> is unknown here, <c>pwsh</c> is always used.
     /// </summary>
-    private static string ResolvePowerShellExecutable()
-    {
-        if (ExecutableOnPath("pwsh"))
-            return "pwsh";
-        if (OperatingSystem.IsWindows() && ExecutableOnPath("powershell"))
-            return "powershell";
-        return "pwsh";
-    }
+    internal static string SelectPowerShell(bool runsOnLocalWindows, Func<string, bool> isOnPath)
+        => runsOnLocalWindows && !isOnPath("pwsh") && isOnPath("powershell") ? "powershell" : "pwsh";
 
     private static bool ExecutableOnPath(string fileName)
     {

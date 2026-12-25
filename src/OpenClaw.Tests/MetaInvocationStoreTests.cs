@@ -300,6 +300,33 @@ public sealed class MetaInvocationStoreTests
         }
     }
 
+    [Fact]
+    public async Task MarkInterruptedInvocationsUncertainAsync_WhenLeaseFileIsNotWritableOnUnix_ShouldReportTheFailure()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows() || Environment.IsPrivilegedProcess, "Needs enforced Unix file permissions.");
+        var storagePath = CreateStoragePath();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        try
+        {
+            Guid invocationId;
+            using (var store = new MetaInvocationStore(storagePath, retentionDays: 30))
+                invocationId = (await store.BeginOrGetAsync("caller", "key", "hash", cancellationToken)).Record.InvocationId;
+            var ledger = Assert.Single(Directory.GetFiles(storagePath, "*.json", SearchOption.AllDirectories));
+            var lease = Path.Join(Path.GetDirectoryName(ledger), $"meta-invocation-{invocationId:N}.lease");
+            await File.WriteAllTextAsync(lease, "", cancellationToken);
+            if (!OperatingSystem.IsWindows())
+                File.SetUnixFileMode(lease, UnixFileMode.UserRead);
+
+            using var sweeper = new MetaInvocationStore(storagePath, retentionDays: 30);
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+                sweeper.MarkInterruptedInvocationsUncertainAsync(cancellationToken));
+        }
+        finally
+        {
+            Directory.Delete(storagePath, recursive: true);
+        }
+    }
+
     private static string CreateStoragePath()
     {
         var path = Path.Join(Path.GetTempPath(), "openclaw-meta-invocation-store-tests", Guid.NewGuid().ToString("N"));

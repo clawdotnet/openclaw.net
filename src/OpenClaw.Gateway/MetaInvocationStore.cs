@@ -251,7 +251,7 @@ public sealed class MetaInvocationStore : IHostedService, IDisposable
         {
             return null;
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows())
         {
             // On Windows a lease that another handle already owns is not reported as a sharing
             // violation: because the owner opened it with FileOptions.DeleteOnClose, the name is
