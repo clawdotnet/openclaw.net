@@ -77,7 +77,7 @@ internal static class RecallProtocol
         }
     }
 
-    private static HashSet<string> Tokens(string text)
+    internal static HashSet<string> Tokens(string text)
     {
         var normalized = new StringBuilder();
         foreach (var c in text.Normalize(NormalizationForm.FormKC))

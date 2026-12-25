@@ -52,6 +52,22 @@ def smoke(cli, root):
             or report["scenarios"][1]["candidate"]["outcome"] != "pass"):
         raise RuntimeError("Unexpected harness comparison verdict")
 
+    # Materialize the recovery contract under NativeAOT without contacting a provider.
+    evaluation = dict(
+        id="read-recovery", budget=dict(maxRequests=12, maxTokens=120000, timeoutSeconds=60, maxConcurrency=1),
+        liveModel=dict(name="reader", maxOutputTokens=100, inputUsdPerMillion=1, outputUsdPerMillion=1),
+        scenarios=[dict(id="read", track="fresh", input=dict(prompt="Read inventory.txt for the item code", notes=[]),
+                        recovery=dict(family="inventory", tool="read_file", fault="timeout",
+                                      resource="inventory.txt", content="Item code GX12"), expectedAnswer="GX12")])
+    recovery = save("recovery.json", evaluation)
+    manifest = json.loads(subprocess.check_output([cli, "harness", "comparison-manifest", "--spec", recovery]))
+    if manifest["scenarioIds"] != ["read"] or "GX12" in canonical(manifest):
+        raise RuntimeError("Unexpected recovery manifest")
+    refused = subprocess.run([cli, "harness", "recovery-accept", "--spec", recovery, "--baseline", baseline,
+                              "--candidate", proposal], capture_output=True, text=True)
+    if refused.returncode != 2 or "explicit --mode live" not in refused.stderr:
+        raise RuntimeError("Recovery evaluation must require explicit live mode")
+
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:

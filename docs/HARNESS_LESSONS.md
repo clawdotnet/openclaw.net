@@ -42,6 +42,8 @@ The rule looks for timeouts or failures of the same tool in at least two turns. 
 
 ## What counts as evidence
 
+Follow the [read recovery experiment](HARNESS_RECOVERY.md) to obtain behavioral and sealed reports.
+
 | Class | Meaning | Application |
 |---|---|---|
 | Fixture | Legacy comparisons, simulations and live tests without measured read recovery | Review only. A regressed or invalid result does not block deployment, so check the verdict before approving. |

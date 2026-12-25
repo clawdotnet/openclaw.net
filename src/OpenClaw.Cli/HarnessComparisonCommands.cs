@@ -21,6 +21,8 @@ internal static class HarnessComparisonCommands
 
     internal static async Task<int> RunAsync(string command, string[] args, TextWriter output, TextWriter error)
     {
+        var recovery = command == "recovery-accept";
+        var spent = false;
         try
         {
             var recall = command.StartsWith("recall-", StringComparison.Ordinal);
@@ -28,7 +30,9 @@ internal static class HarnessComparisonCommands
             if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key => command == "comparison-manifest"
                 ? key != "--spec"
                 : key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
-                    (recall ? key is not ("--slice" or "--worker") : key is not ("--mode" or "--output"))))
+                    (recall ? key is not ("--slice" or "--worker") :
+                        recovery ? key is not ("--mode" or "--output" or "--slice" or "--search-report") :
+                        key is not ("--mode" or "--output"))))
                 throw new InvalidDataException("Unknown or duplicate comparison option.");
             var json = HarnessExperimentJsonContext.Default;
             var spec = Read(parsed.GetOption("--spec"), json.HarnessEvaluationSpec);
@@ -47,6 +51,11 @@ internal static class HarnessComparisonCommands
                 return await RecallAsync(command["recall-".Length..], parsed, new(baseline, proposal, spec), output, error);
 
             var mode = parsed.GetOption("--mode") ?? "simulated";
+            if (recovery && (mode != "live" || spec.LiveModel is null))
+            {
+                error.WriteLine("Recovery acceptance requires explicit --mode live and a pinned model.");
+                return 2;
+            }
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
                 throw new InvalidDataException("A live model spec requires explicit --mode live and vice versa.");
 
@@ -66,18 +75,35 @@ internal static class HarnessComparisonCommands
                 stop.Cancel();
             }
 
-            HarnessComparisonReport report;
+            var experiment = new HarnessExperiment(baseline, proposal, spec);
+            HarnessComparisonEnvelope envelope;
+            if (recovery && (signer is null || provider is null || parsed.GetOption("--slice") is null))
+                throw new InvalidDataException("Recovery acceptance needs --mode live, --signing-key and --slice.");
             Console.CancelKeyPress += Cancel;
             try
             {
-                report = await HarnessComparisonRunner.RunAsync(new(baseline, proposal, spec), provider, stop.Token);
+                if (recovery)
+                {
+                    var search = Read(parsed.GetOption("--search-report"), StrictJson.HarnessComparisonEnvelope);
+                    var accepted = await RecoveryEvaluation.AcceptAsync(experiment, search, parsed.GetOption("--slice")!,
+                        signer!, provider!, stop.Token, () => spent = true);
+                    if (accepted is null)
+                    {
+                        error.WriteLine("Recovery holdout declined. No application evidence issued." + Holdout());
+                        return 1;
+                    }
+                    envelope = accepted;
+                }
+                else
+                    envelope = HarnessComparison.Seal(await HarnessComparisonRunner.RunAsync(experiment, provider, stop.Token), signer);
             }
             finally
             {
                 Console.CancelKeyPress -= Cancel;
             }
 
-            var payload = JsonSerializer.Serialize(HarnessComparison.Seal(report, signer), CoreJsonContext.Default.HarnessComparisonEnvelope);
+            var report = envelope.Report;
+            var payload = JsonSerializer.Serialize(envelope, CoreJsonContext.Default.HarnessComparisonEnvelope);
             if (destination is not null)
             {
                 try
@@ -98,16 +124,26 @@ internal static class HarnessComparisonCommands
 
             return report.Completion == "complete" && report.Verdict is "improved" or "no_demonstrated_improvement" ? 0 : 1;
         }
+        catch (OperationCanceledException)
+        {
+            error.WriteLine("Comparison cancelled or timed out. No evidence issued." + Holdout());
+            return 1;
+        }
         catch (InvalidDataException ex)
         {
-            error.WriteLine(ex.Message);
+            // Evaluator messages are fixed text. They never contain private prompts, answers or labels.
+            error.WriteLine(ex.Message + Holdout());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or JsonException or
             CryptographicException or InvalidOperationException or FormatException)
         {
-            error.WriteLine("Unable to read comparison inputs, sign report or create output. Check options and file formats.");
+            error.WriteLine("Unable to read comparison inputs, sign report or create output. Check options and file formats." + Holdout());
         }
         return 2;
+
+        string Holdout() => !recovery ? "" : spent
+            ? " The holdout was spent. Use a new proposal and new tasks for another attempt."
+            : " The holdout was not spent.";
     }
 
     private static async Task<int> RecallAsync(string phase, CliArgs options, HarnessExperiment experiment,
