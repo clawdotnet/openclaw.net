@@ -476,7 +476,7 @@ public sealed class WebSearchConfig
 {
     public bool Enabled { get; set; } = false;
 
-    /// <summary>Search provider: "tavily", "brave", or "searxng".</summary>
+    /// <summary>Search provider: "tavily", "keenable", "brave", or "searxng".</summary>
     public string Provider { get; set; } = "tavily";
 
     /// <summary>API key (or env: / raw: secret ref).</summary>
