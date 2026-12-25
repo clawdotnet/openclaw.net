@@ -1540,15 +1540,9 @@ public sealed class OpenClawToolExecutor
         {
             foreach (var candidate in candidates)
             {
-                try
-                {
-                    if (File.Exists(Path.Combine(directory, candidate)))
-                        return true;
-                }
-                catch (ArgumentException)
-                {
-                    // Malformed PATH entry — ignore and keep scanning.
-                }
+                // Neither call throws for a malformed PATH entry.
+                if (File.Exists(Path.Join(directory, candidate)))
+                    return true;
             }
         }
         return false;
