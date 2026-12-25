@@ -216,6 +216,25 @@ public sealed class HarnessCandidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateAsync_WhenBaselineSkillExpandsItsDirectory_ShouldReject()
+    {
+        _config.Skills.Load.IncludeBundled = false;
+        var directory = Directory.CreateDirectory(Path.Join(_config.Skills.Load.ManagedRoot!, "compact-notes"));
+        var original = SkillText + "\nLook in {baseDir}.";
+        await File.WriteAllTextAsync(Path.Join(directory.FullName, "SKILL.md"), original, Ct);
+        var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        Assert.Contains(directory.FullName, skill.Instructions);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+            .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions).Build();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.LoadedSkills.Returns([skill]);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("skill_base_unverified", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
     public async Task ValidateAsync_WhenUpdatingSkillWithAdditionalFrontmatter_ShouldReject()
     {
         _config.Skills.Load.IncludeBundled = false;
@@ -259,6 +278,50 @@ public sealed class HarnessCandidateTests : IDisposable
 
         Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
         Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
+    }
+
+    [Theory]
+    [InlineData("zz-notes")]
+    [InlineData("aa-notes")]
+    public async Task ValidateAsync_WhenAnotherManagedDirectoryClaimsName_ShouldReject(string competingFolder)
+    {
+        var managed = _config.Skills.Load.ManagedRoot!;
+        var competing = Directory.CreateDirectory(Path.Join(managed, competingFolder));
+        _config.Skills.Load.IncludeBundled = false;
+        const string metadata = "metadata: {\"openclaw\": {\"requires\": {\"env\": [\"OPENCLAW_NONEXISTENT_CONFLICT_FIXTURE\"]}}}";
+        await File.WriteAllTextAsync(Path.Join(competing.FullName, "SKILL.md"),
+            SkillText.Replace("\n---\n", "\n" + metadata + "\n---\n", StringComparison.Ordinal), Ct);
+        Assert.Empty(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
+        Assert.False(Directory.Exists(Path.Join(managed, "compact-notes")));
+    }
+
+    [Fact]
+    public async Task ValidateAsync_WhenActiveManagedSkillWinsOverAnotherClaim_ShouldReject()
+    {
+        var managed = _config.Skills.Load.ManagedRoot!;
+        _config.Skills.Load.IncludeBundled = false;
+        foreach (var name in new[] { "aa-notes", "compact-notes" })
+        {
+            var directory = Directory.CreateDirectory(Path.Join(managed, name));
+            await File.WriteAllTextAsync(Path.Join(directory.FullName, "SKILL.md"), SkillText, Ct);
+        }
+        var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        Assert.Equal(Path.Join(managed, "compact-notes"), skill.Location);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+            .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions).Build();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.LoadedSkills.Returns([skill]);
+
+        var result = await validator.ValidateAsync(
+            Request(snapshot.Id, SkillEdit(markdown: SkillText + "\nCite its source.")), runtime, Ct);
+
+        Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
     }
 
     [Theory]
