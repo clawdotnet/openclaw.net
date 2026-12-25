@@ -1523,24 +1523,13 @@ public sealed class OpenClawToolExecutor
 
     private static bool ExecutableOnPath(string fileName)
     {
-        var pathValue = Environment.GetEnvironmentVariable("PATH");
-        if (string.IsNullOrWhiteSpace(pathValue))
-            return false;
+        // Local processes start without a shell, so a bare name never runs a .cmd or .bat wrapper on Windows.
+        var candidate = OperatingSystem.IsWindows() ? $"{fileName}.exe" : fileName;
+        var directories = (Environment.GetEnvironmentVariable("PATH") ?? "")
+            .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
 
-        var candidates = OperatingSystem.IsWindows()
-            ? new[] { $"{fileName}.exe", $"{fileName}.cmd", $"{fileName}.bat" }
-            : new[] { fileName };
-
-        foreach (var directory in pathValue.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
-        {
-            foreach (var candidate in candidates)
-            {
-                // Neither call throws for a malformed PATH entry.
-                if (File.Exists(Path.Join(directory, candidate)))
-                    return true;
-            }
-        }
-        return false;
+        // Neither call throws for a malformed PATH entry.
+        return directories.Any(directory => File.Exists(Path.Join(directory, candidate)));
     }
 
     private static string NormalizeSkillExecOutput(string parseMode, string stdout, string stderr)
