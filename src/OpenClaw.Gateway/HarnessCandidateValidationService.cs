@@ -185,6 +185,12 @@ internal sealed class HarnessCandidateValidationService(
             return;
         }
 
+        if (SkillLoader.HasOtherManagedSkill(edit.Name, root, directory, config.Skills.Load, NullLogger.Instance))
+        {
+            issues.Add(new("protected_skill_name", "The target is already claimed by another managed skill directory."));
+            return;
+        }
+
         var existing = false;
         if (directoryAttributes is not null)
         {
@@ -249,7 +255,8 @@ internal sealed class HarnessCandidateValidationService(
             return false;
 
         var markdown = new string(text, 0, length);
-        if (!HarnessCandidateValidator.HasTextOnlyFrontmatter(markdown.ReplaceLineEndings("\n")))
+        if (markdown.Contains("{baseDir}", StringComparison.Ordinal) ||
+            !HarnessCandidateValidator.HasTextOnlyFrontmatter(markdown.ReplaceLineEndings("\n")))
             return false;
 
         var current = SkillLoader.PreviewTextManagedSkill(markdown, directory, config.Skills, NullLogger.Instance);
