@@ -24,15 +24,17 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
     private readonly int _capacity;
     private readonly TimeSpan _retention;
     private readonly string[] _servedRoots;
+    private readonly ILogger<HarnessEvidenceArchiveStore>? _logger;
 
     public HarnessEvidenceArchiveStore(string root, TimeProvider? clock = null, int capacity = 200, TimeSpan? retention = null,
-        string[]? servedRoots = null)
+        string[]? servedRoots = null, ILogger<HarnessEvidenceArchiveStore>? logger = null)
     {
         _root = Path.GetFullPath(root);
         _clock = clock ?? TimeProvider.System;
         _capacity = capacity;
         _retention = retention ?? TimeSpan.FromDays(30);
         _servedRoots = servedRoots ?? [];
+        _logger = logger;
     }
 
     public static bool IsId(string? value) =>
@@ -212,6 +214,8 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     // Continue pruning other runs, but reserve capacity for the retained data.
+                    _logger?.LogWarning("Unable to prune expired harness archive {ArchiveId} ({ErrorType}); retained for inspection.",
+                        manifest.Id, ex.GetType().Name);
                     count++;
                 }
             }
@@ -224,7 +228,7 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
         return count;
     }
 
-    private static bool TryRemoveStagingDirectory(string path, DateTimeOffset now)
+    private bool TryRemoveStagingDirectory(string path, DateTimeOffset now)
     {
         try
         {
@@ -238,6 +242,8 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             // Preserve an unreadable or linked directory for operator inspection, but keep pruning other runs.
+            _logger?.LogWarning("Unable to prune harness archive staging directory {ArchiveId} ({ErrorType}); retained for inspection.",
+                Path.GetFileName(path), ex.GetType().Name);
             return false;
         }
     }
@@ -403,7 +409,7 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
     private static void DeleteRunDirectory(string path)
     {
         var files = Directory.GetFileSystemEntries(path);
-        if (files.Any(file => Path.GetFileName(file) is not ("manifest.json" or "trace.json" or "outcomes.json") ||
+        if (files.Any(file => !IsArchiveFileName(Path.GetFileName(file)) ||
             !IsPrivate(file, directory: false)))
         {
             throw new IOException("Archive directory contains unexpected data.");
@@ -412,6 +418,11 @@ internal sealed class HarnessEvidenceArchiveStore : IDisposable
             File.Delete(file);
         Directory.Delete(path);
     }
+
+    // AppendAsync uses this exact name for its atomic outcome replacement.
+    private static bool IsArchiveFileName(string name) =>
+        name is "manifest.json" or "trace.json" or "outcomes.json" ||
+        name.Length == 36 && name.EndsWith(".tmp", StringComparison.Ordinal) && IsId(name[..32]);
 
     public void Dispose() => _gate.Dispose();
 }
