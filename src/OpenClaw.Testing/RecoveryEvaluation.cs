@@ -41,7 +41,7 @@ public static class RecoveryEvaluation
     internal static string Resource(RecoveryTask task) => task.Tool == "read_file"
         ? task.Resource : "https://fixture.invalid/" + task.Resource;
 
-    private static HarnessEvaluationScenario Target(HarnessExperiment experiment, HarnessCandidate candidate)
+    internal static HarnessEvaluationScenario Target(HarnessExperiment experiment, HarnessCandidate candidate)
     {
         var spec = experiment.Spec;
         if (spec.LiveModel is not { } model ||

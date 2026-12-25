@@ -63,10 +63,11 @@ def smoke(cli, root):
     manifest = json.loads(subprocess.check_output([cli, "harness", "comparison-manifest", "--spec", recovery]))
     if manifest["scenarioIds"] != ["read"] or "GX12" in canonical(manifest):
         raise RuntimeError("Unexpected recovery manifest")
-    refused = subprocess.run([cli, "harness", "recovery-accept", "--spec", recovery, "--baseline", baseline,
-                              "--candidate", proposal], capture_output=True, text=True)
-    if refused.returncode != 2 or "explicit --mode live" not in refused.stderr:
-        raise RuntimeError("Recovery evaluation must require explicit live mode")
+    for operation in ("recovery-accept", "retention"):
+        refused = subprocess.run([cli, "harness", operation, "--spec", recovery, "--baseline", baseline,
+                                  "--candidate", proposal], capture_output=True, text=True)
+        if refused.returncode != 2 or "explicit --mode live" not in refused.stderr:
+            raise RuntimeError(f"{operation} must require explicit live mode")
 
 
 if __name__ == "__main__":
