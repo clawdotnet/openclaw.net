@@ -194,10 +194,17 @@ internal sealed class HarnessLessonService(
 
         // Recompute from the complete set of signed imports. A retry after a partial import cannot hide a loss.
         // Operators can add bundles with this tag and append items. Only the signed report a bundle was created for counts.
-        var imports = (await evidence.ListAsync(new()
+        const int comparisonLimit = 5000;
+        var bundles = await evidence.ListAsync(new()
         {
-            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = 5000
-        }, ct)).Select(bundle => (Bundle: bundle, Signed: HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report =>
+            LearningProposalId = proposal.Id, Tag = "harness_comparison", Limit = comparisonLimit
+        }, ct);
+        // The store returns the newest entries first without a continuation token. A full page may
+        // hide an older signed loss, so suspend verification rather than apply or permanently retire.
+        if (bundles.Count >= comparisonLimit)
+            throw new HarnessDeploymentConflictException("The comparison evidence list may be incomplete.") { EvidenceUnreadable = true };
+
+        var imports = bundles.Select(bundle => (Bundle: bundle, Signed: HarnessComparisonImport.StoredReports(bundle).FirstOrDefault(report =>
             bundle.Id == "evb_" + report.Digest &&
             HarnessComparison.Verify(report, proposal.Id, candidate, config.Learning.HarnessCandidateEvaluation!, verifier))))
             .Where(import => import.Signed is not null).ToArray();
