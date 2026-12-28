@@ -62,10 +62,15 @@ public sealed class WebSearchToolTests
         Assert.StartsWith("Error: Search request failed", result, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task ExecuteAsync_WhenKeenableResponseHasNoResultsArray_ShouldReturnError()
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("[]")]
+    [InlineData("not JSON")]
+    [InlineData("{\"results\":[null]}")]
+    [InlineData("{\"results\":[{\"title\":42}]}")]
+    public async Task ExecuteAsync_WhenKeenableResponseIsMalformed_ShouldReturnError(string response)
     {
-        using var tool = CreateTool("keenable", new RecordingHandler("{}"));
+        using var tool = CreateTool("keenable", new RecordingHandler(response));
 
         var result = await tool.ExecuteAsync("""{"query":"q"}""", TestContext.Current.CancellationToken);
 

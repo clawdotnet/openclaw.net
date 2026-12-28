@@ -125,11 +125,19 @@ public sealed class WebSearchTool : ITool, IDisposable
         using var response = await _http.SendAsync(request, ct);
         response.EnsureSuccessStatusCode();
 
-        using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
-        if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array)
-            return "Error: Keenable returned an unexpected response.";
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+                return FormatResultsFromArray(results, "title", "url", "snippet", maxResults);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // Invalid JSON or unexpected result field types are provider errors, not agent failures.
+        }
 
-        return FormatResultsFromArray(results, "title", "url", "snippet", maxResults);
+        return "Error: Keenable returned an unexpected response.";
     }
 
     private async Task<string> SearchBraveAsync(string query, int maxResults, CancellationToken ct)
