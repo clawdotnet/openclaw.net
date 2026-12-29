@@ -17,11 +17,23 @@ public sealed class WebSearchTool : ITool, IDisposable
 
     private readonly WebSearchConfig _config;
     private readonly HttpClient _http;
+    private readonly string? _provider;
 
+    /// <summary>
+    /// Creates a web search tool. The provider is resolved once, when the tool is created.
+    /// </summary>
+    /// <param name="config">The web search configuration.</param>
+    /// <param name="httpClient">
+    /// An optional transport owned by the tool. When the provider is Keenable, the supplied
+    /// client must not follow redirects (for example, set <c>AllowAutoRedirect</c> to
+    /// <see langword="false"/>), because redirects can forward the Keenable API key to another host.
+    /// If omitted, the tool creates a transport appropriate for the configured provider.
+    /// </param>
     public WebSearchTool(WebSearchConfig config, HttpClient? httpClient = null)
     {
         _config = config;
-        _http = httpClient ?? CreateHttpClient(config.Provider);
+        _provider = ParseProvider(config.Provider);
+        _http = httpClient ?? CreateHttpClientForProvider(_provider);
     }
 
     /// <summary>
@@ -29,7 +41,23 @@ public sealed class WebSearchTool : ITool, IDisposable
     /// redirect to another host, so redirects are off for that provider.
     /// </summary>
     internal static HttpClient CreateHttpClient(string provider)
-        => HttpClientFactory.Create(allowAutoRedirect: !string.Equals(provider, "keenable", StringComparison.OrdinalIgnoreCase));
+        => CreateHttpClientForProvider(ParseProvider(provider));
+
+    private static HttpClient CreateHttpClientForProvider(string? provider)
+        => HttpClientFactory.Create(allowAutoRedirect: provider != "keenable");
+
+    private static string? ParseProvider(string? provider)
+    {
+        if (provider is null) return null;
+        foreach (var known in KnownProviders)
+        {
+            if (string.Equals(provider, known, StringComparison.OrdinalIgnoreCase))
+                return known;
+        }
+        return string.Empty;
+    }
+
+    private static readonly string[] KnownProviders = ["tavily", "keenable", "brave", "searxng"];
 
     public string Name => "web_search";
     public string Description =>
@@ -57,7 +85,7 @@ public sealed class WebSearchTool : ITool, IDisposable
 
         try
         {
-            return _config.Provider.ToLowerInvariant() switch
+            return _provider switch
             {
                 "tavily" => await SearchTavilyAsync(query, maxResults, ct),
                 "keenable" => await SearchKeenableAsync(query, maxResults, ct),
