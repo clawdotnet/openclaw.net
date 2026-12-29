@@ -18,9 +18,11 @@ public sealed class WebSearchTool : ITool, IDisposable
     private readonly WebSearchConfig _config;
     private readonly HttpClient _http;
     private readonly string? _provider;
+    private readonly string? _apiKeyRef;
 
     /// <summary>
-    /// Creates a web search tool. The provider is resolved once, when the tool is created.
+    /// Creates a web search tool. The provider and its key reference are fixed at construction.
+    /// The referenced secret is still resolved for each request.
     /// </summary>
     /// <param name="config">The web search configuration.</param>
     /// <param name="httpClient">
@@ -33,6 +35,7 @@ public sealed class WebSearchTool : ITool, IDisposable
     {
         _config = config;
         _provider = ParseProvider(config.Provider);
+        _apiKeyRef = config.ApiKey;
         _http = httpClient ?? CreateHttpClientForProvider(_provider);
     }
 
@@ -251,7 +254,7 @@ public sealed class WebSearchTool : ITool, IDisposable
         return count > 0 ? sb.ToString() : "No results found.";
     }
 
-    private string? ResolveKey() => SecretResolver.Resolve(_config.ApiKey);
+    private string? ResolveKey() => SecretResolver.Resolve(_apiKeyRef);
 
     public void Dispose() => _http.Dispose();
 

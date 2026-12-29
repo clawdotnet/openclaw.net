@@ -38,6 +38,21 @@ public sealed class WebSearchToolTests
     }
 
     [Fact]
+    public async Task ExecuteAsync_WhenConfigIsReusedForAnotherProvider_ShouldNotSendItsKeyToKeenable()
+    {
+        var config = new WebSearchConfig { Enabled = true, Provider = "keenable", ApiKey = "raw:original-key" };
+        var handler = new RecordingHandler("""{"results":[]}""");
+        using var tool = new WebSearchTool(config, new HttpClient(handler));
+        config.Provider = "tavily";
+        config.ApiKey = "raw:replacement-key";
+
+        await tool.ExecuteAsync("""{"query":"q"}""", TestContext.Current.CancellationToken);
+
+        Assert.Equal("original-key", handler.KeenableKey);
+        Assert.Null(handler.Authorization);
+    }
+
+    [Fact]
     public async Task ExecuteAsync_WhenProviderIsNotSet_ShouldStillUseTavily()
     {
         var handler = new RecordingHandler("""{"results":[{"title":"T","url":"https://t.example","content":"Text"}]}""");
