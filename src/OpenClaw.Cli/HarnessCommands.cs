@@ -23,7 +23,7 @@ internal static class HarnessCommands
         }
 
         var subcommand = args[0].Trim().ToLowerInvariant();
-        if (subcommand is "compare" or "comparison-manifest")
+        if (subcommand is "compare" or "comparison-manifest" or "recall-pilot" or "recall-freeze" or "recall-accept" or "recall-verify")
         {
             if (args.Skip(1).Any(value => value is "--help" or "-h"))
             {
@@ -397,6 +397,7 @@ internal static class HarnessCommands
 
             Usage:
               openclaw harness comparison-manifest --spec <path>
+              openclaw harness recall-{pilot|freeze|accept|verify} --spec <search> --baseline <path> --candidate <proposal> --slice <name> --worker <publish-dir> --signing-key <pem>
               openclaw harness compare --baseline <path> --candidate <proposal.json> --spec <path> [--proposal <id>] [--mode simulated|live] [--signing-key <pem>] [--output <path>]
               openclaw harness test [--config <path>] [--category <name>] [--json] [--offline] [--strict] [--proposal <id>] [--output <path>]
               openclaw harness regression [--config <path>] [--category <name>] [--json] [--offline] [--strict] [--proposal <id>] [--output <path>]

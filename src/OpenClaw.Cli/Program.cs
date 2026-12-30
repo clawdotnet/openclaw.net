@@ -203,6 +203,7 @@ internal static class Program
               openclaw test run
               openclaw test gates
               openclaw harness comparison-manifest --spec spec.json
+              openclaw harness recall-pilot --help
               openclaw harness compare --baseline baseline.json --candidate proposal.json --spec spec.json
               openclaw harness test
               openclaw harness test --category security --strict

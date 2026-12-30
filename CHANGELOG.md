@@ -6,6 +6,8 @@ All notable changes to this project are tracked in this file.
 
 ### Harness evaluation
 
+- Added an [offline sealed recall experiment](docs/SEALED_RECALL.md) with isolated native and MAF turns, signed pilot and freeze records, a single-use holdout and paired context measurements.
+
 - Added isolated baseline and candidate comparisons, scenario prediction verdicts, and signed evidence import for typed harness proposals. See [Harness comparison](docs/HARNESS_COMPARISON.md).
 
 ### Release Engineering

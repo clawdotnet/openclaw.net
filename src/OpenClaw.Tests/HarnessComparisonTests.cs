@@ -436,6 +436,30 @@ public sealed class HarnessComparisonTests : IDisposable
 
         runtime.CurrentHarnessSnapshotId.Returns("stale");
         Assert.Null(await Import(envelope));
+
+        // An import waiting behind a replacement must verify its report against the new candidate.
+        runtime.CurrentHarnessSnapshotId.Returns(baseline.Snapshot.Id);
+        var replacementProposal = Experiment([Fix], edit: new HarnessCandidateEdit
+        {
+            ApplyMode = "config_patch", Component = "memory", Recall = new() { MaxNotes = 1, MaxChars = 4000 }
+        }).Proposal;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blockedStore = Substitute.For<ILearningProposalStore>();
+        blockedStore.SaveProposalAsync(replacementProposal, Arg.Any<CancellationToken>()).Returns(_ => new ValueTask(SaveWhenReleasedAsync()));
+        var saving = HarnessComparisonImport.SaveProposalsAsync(blockedStore, [replacementProposal], Ct);
+        var waitingImport = Import(envelope);
+        await Task.WhenAny(waitingImport, Task.Delay(250, Ct));
+        Assert.False(waitingImport.IsCompleted);
+        release.SetResult();
+        Assert.Equal(1, await saving);
+        Assert.Null(await waitingImport);
+        Assert.True((await learning.RevalidateHarnessCandidateAsync(proposal.Id, runtime, Ct))!.IsValid);
+
+        async Task SaveWhenReleasedAsync()
+        {
+            await release.Task.WaitAsync(Ct);
+            await store.SaveProposalAsync(replacementProposal, Ct);
+        }
     }
 
     public void Dispose() => Directory.Delete(_root, true);
