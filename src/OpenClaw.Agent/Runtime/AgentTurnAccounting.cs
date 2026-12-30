@@ -145,7 +145,7 @@ internal sealed class AgentTurnAccounting
                 ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, inputTokens, skillPromptLength)
                 : new InputTokenComponentEstimate(),
             isEstimated: isUsageEstimated,
-            correlationId: turnCtx.CorrelationId);
+            turnCtx: turnCtx);
     }
 
     public void RecordStreamingTurnUsage(
@@ -186,7 +186,7 @@ internal sealed class AgentTurnAccounting
                 ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, streamResult.InputTokens, skillPromptLength)
                 : new InputTokenComponentEstimate(),
             isEstimated: isUsageEstimated,
-            correlationId: turnCtx.CorrelationId);
+            turnCtx: turnCtx);
     }
 
     public void RecordCompactionUsage(
@@ -225,7 +225,7 @@ internal sealed class AgentTurnAccounting
                 ? LlmExecutionEstimateBuilder.BuildInputTokenEstimate(messages, inputTokens, skillPromptLength)
                 : new InputTokenComponentEstimate(),
             isEstimated: isUsageEstimated,
-            correlationId: turnCtx.CorrelationId);
+            turnCtx: turnCtx);
     }
 
     public void RecordTurnUsage(
@@ -238,11 +238,13 @@ internal sealed class AgentTurnAccounting
         long cacheWriteTokens,
         InputTokenComponentEstimate estimatedInputTokensByComponent,
         bool isEstimated,
-        string? correlationId)
+        TurnContext turnCtx)
     {
         var record = new TurnTokenUsageRecord
         {
-            CorrelationId = correlationId,
+            CorrelationId = turnCtx.CorrelationId,
+            HarnessSnapshotId = turnCtx.HarnessSnapshotId,
+            HarnessTurnId = turnCtx.HarnessTurnId,
             SessionId = session.Id,
             ChannelId = session.ChannelId,
             ProviderId = providerId,
@@ -261,16 +263,7 @@ internal sealed class AgentTurnAccounting
             return;
         }
 
-        _providerUsage?.RecordTurn(
-            record.SessionId,
-            record.ChannelId,
-            record.ProviderId,
-            record.ModelId,
-            record.InputTokens,
-            record.OutputTokens,
-            record.CacheReadTokens,
-            record.CacheWriteTokens,
-            record.EstimatedInputTokensByComponent);
+        _providerUsage?.RecordTurn(record);
     }
 
     public void IncrementMemoryCompactions() => _metrics?.IncrementMemoryCompactions();

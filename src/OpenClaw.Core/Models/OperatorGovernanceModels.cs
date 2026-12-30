@@ -517,6 +517,7 @@ public sealed class AuditExportManifest
 
 public sealed class TrajectoryExportRecord
 {
+    public string? HarnessSnapshotId { get; init; }
     public int SchemaVersion { get; init; } = 1;
     public required string Type { get; init; }
     public DateTimeOffset TimestampUtc { get; init; }

@@ -23,6 +23,9 @@ public sealed class TurnContext
     public string SessionId { get; init; } = "";
     public string ChannelId { get; init; } = "";
 
+    public string? HarnessSnapshotId { get; init; }
+    public string? HarnessTurnId { get; init; }
+
     // ── LLM metrics (single-threaded: only called from the sequential agent loop) ──
     private int _llmCallCount;
     private long _totalInputTokens;
