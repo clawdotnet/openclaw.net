@@ -97,6 +97,11 @@ public sealed class TrajectoryReplay : IChatClient
             yield return new ChatResponseUpdate { Role = message.Role, Contents = message.Contents };
     }
 
+    internal bool HasDiverged
+    {
+        get { lock (_gate) return _diverged; }
+    }
+
     public void VerifyComplete()
     {
         lock (_gate)

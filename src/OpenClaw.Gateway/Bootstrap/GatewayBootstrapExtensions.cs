@@ -163,6 +163,7 @@ internal static class GatewayBootstrapExtensions
         var config = openClawSection.Get<GatewayConfig>() ?? new GatewayConfig();
         ApplyConfiguredLlmOverrides(openClawSection, config);
         ApplyConfiguredToolingOverrides(openClawSection, config);
+        ApplyConfiguredHarnessEvaluation(openClawSection, config);
         HydratePluginEntryConfigJson(config, configuration);
         var pluginAdminSettingsPath = PluginAdminSettingsService.GetSettingsPath(config);
         if (PluginAdminSettingsService.TryLoadPersistedEntries(pluginAdminSettingsPath, out var pluginEntries, out _)
@@ -405,6 +406,20 @@ internal static class GatewayBootstrapExtensions
         var enableThinkingRaw = llmSection["EnableThinking"];
         if (bool.TryParse(enableThinkingRaw, out var enableThinking))
             config.Llm.EnableThinking = enableThinking;
+    }
+
+    private static void ApplyConfiguredHarnessEvaluation(IConfiguration section, GatewayConfig config)
+    {
+        var evaluation = section.GetSection("Learning:HarnessCandidateEvaluation");
+        config.Learning.HarnessCandidateEvaluation = evaluation.Exists()
+            ? new HarnessCandidateEvaluationSpec
+            {
+                Id = evaluation["Id"],
+                EvaluatorVersion = evaluation["EvaluatorVersion"],
+                CorpusSha256 = evaluation["CorpusSha256"],
+                ScenarioIds = ReadStringArray(evaluation, "ScenarioIds") ?? []
+            }
+            : null;
     }
 
     private static string[]? ReadStringArray(IConfiguration section, string key)

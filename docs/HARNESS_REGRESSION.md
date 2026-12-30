@@ -1,6 +1,8 @@
 # Harness Regression Suite
 
-The Harness Regression Suite checks whether important OpenClaw.NET runtime guarantees still hold.
+Use [harness comparison](HARNESS_COMPARISON.md) for paired baseline and candidate outcomes, prediction verdicts, and signed evidence import. The regression suite below tests general runtime guarantees.
+
+The Harness Regression Suite checks whether important OpenClaw.NET runtime guarantees still hold. The [sealed recall experiment](SEALED_RECALL.md) separately tests whether ordinary note recall delivers the required context with less input.
 
 It is designed for:
 
