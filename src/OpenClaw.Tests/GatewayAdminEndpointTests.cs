@@ -3772,6 +3772,39 @@ public sealed partial class GatewayAdminEndpointTests
         }
     }
 
+    [Theory]
+    [InlineData("{\"candidate\":{\"edits\":[{\"recall\":{\"maxNotes\":3,\"maxNotes\":4}}]}}")]
+    [InlineData("{\"candidate\":{\"edits\":[{\"recall\":{\"maxNotes\":3,\"enabled\":true}}]}}")]
+    public async Task CreateHarnessChange_WhenCandidateJsonIsAmbiguousOrUnsupported_ShouldRejectWithoutSaving(string json)
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true, config => config.Learning.HarnessEvolutionEnabled = true);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/admin/learning/proposals/harness-change") { Content = JsonContent(json) };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var payload = await ReadJsonAsync(response);
+        Assert.Contains("malformed or contains unsupported candidate fields", payload.RootElement.GetProperty("error").GetString());
+        var store = new FileFeatureStore(harness.StoragePath);
+        Assert.Empty(await store.ListProposalsAsync(null, LearningProposalKind.HarnessChange, TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task CreateHarnessChange_WhenOptionalListsAreOmitted_ShouldValidateCandidate()
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true, config => config.Learning.HarnessEvolutionEnabled = true);
+        using var request = new HttpRequestMessage(HttpMethod.Post, "/admin/learning/proposals/harness-change")
+        {
+            Content = JsonContent("""{"component":"memory","proposedChange":"Reduce recall limits.","candidate":{}}""")
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        using var payload = await ReadJsonAsync(response);
+        Assert.Contains("A valid harness snapshot ID is required", payload.RootElement.GetProperty("error").GetString());
+    }
+
     [Fact]
     public async Task LearningProposalHarnessChange_AdminCreateFilterApproveRejectAndGovernanceLink()
     {
@@ -3803,6 +3836,12 @@ public sealed partial class GatewayAdminEndpointTests
         Assert.False(string.IsNullOrWhiteSpace(proposalId));
         Assert.Equal(LearningProposalKind.HarnessChange, createPayload.RootElement.GetProperty("kind").GetString());
         Assert.Equal(LearningProposalRiskLevels.High, createPayload.RootElement.GetProperty("riskLevel").GetString());
+        Assert.False(createPayload.RootElement.GetProperty("harnessEvolution").TryGetProperty("candidate", out _));
+
+        using var candidateRequest = new HttpRequestMessage(HttpMethod.Get, $"/admin/learning/proposals/{proposalId}/candidate-validation");
+        candidateRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var candidateResponse = await harness.Client.SendAsync(candidateRequest, TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, candidateResponse.StatusCode);
 
         using var listRequest = new HttpRequestMessage(HttpMethod.Get, "/admin/learning/proposals?kind=harness_change&component=approvals&risk=high");
         listRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
