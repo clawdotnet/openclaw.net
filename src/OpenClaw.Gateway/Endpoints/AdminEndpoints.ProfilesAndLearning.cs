@@ -127,11 +127,7 @@ internal static partial class AdminEndpoints
                 importedProfiles++;
             }
 
-            foreach (var proposal in bundle.Proposals.Where(static proposal => !string.IsNullOrWhiteSpace(proposal.Id)))
-            {
-                await proposalStore.SaveProposalAsync(proposal, ctx.RequestAborted);
-                importedProposals++;
-            }
+            importedProposals += await HarnessComparisonImport.SaveProposalsAsync(proposalStore, bundle.Proposals, ctx.RequestAborted);
 
             operations.RuntimeEvents.Append(new RuntimeEventEntry
             {

@@ -165,6 +165,35 @@ public sealed class HarnessComparisonTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsync_WhenReplayArgumentsGrow_ShouldCountThemInBothTokenEstimates()
+    {
+        var small = await RunReplayAsync(40);
+        var large = await RunReplayAsync(4040);
+
+        // The call is generated once and sent back once with its result.
+        Assert.Equal(1000, large.OutputTokens - small.OutputTokens);
+        Assert.Equal(1000, large.InputTokens - small.InputTokens);
+
+        static async Task<HarnessObservation> RunReplayAsync(int length)
+        {
+            var replay = new TrajectoryReplayFixture
+            {
+                Prompt = Input.Prompt,
+                Responses =
+                [
+                    new() { ToolCalls = [new() { ToolName = "fixture_lookup", ArgumentsJson = $$"""{"query":"{{new string('x', length)}}"}""" }] },
+                    new() { Text = "complete" }
+                ]
+            };
+            var report = await HarnessComparisonRunner.RunAsync(
+                Experiment([new("recorded", "replay", Input with { Replay = replay })]), ct: Ct);
+            var observation = Assert.Single(report.Scenarios).Candidate;
+            Assert.Equal("compatible", observation.Outcome);
+            return observation;
+        }
+    }
+
+    [Fact]
     public async Task RunAsync_WhenPredictionMisses_ShouldRetainNoImprovementVerdict()
     {
         var scenario = Fix with { ExpectedAnswer = null, ExpectedRetrieval = null };
@@ -315,16 +344,16 @@ public sealed class HarnessComparisonTests : IDisposable
         var candidate = proposal.HarnessEvolution!.Candidate!;
         var manifest = HarnessExperiment.Manifest(experiment.Spec);
         using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
-        var keyPath = Path.Combine(_root, "key.pem");
-        var specPath = Path.Combine(_root, "spec.json");
-        var baselinePath = Path.Combine(_root, "baseline.json");
-        var proposalPath = Path.Combine(_root, "proposal.json");
+        var keyPath = Path.Join(_root, "key.pem");
+        var specPath = Path.Join(_root, "spec.json");
+        var baselinePath = Path.Join(_root, "baseline.json");
+        var proposalPath = Path.Join(_root, "proposal.json");
         var json = HarnessExperimentJsonContext.Default;
         await File.WriteAllTextAsync(keyPath, key.ExportPkcs8PrivateKeyPem(), Ct);
         await File.WriteAllTextAsync(specPath, JsonSerializer.Serialize(experiment.Spec, json.HarnessEvaluationSpec), Ct);
         await File.WriteAllTextAsync(baselinePath, JsonSerializer.Serialize(baseline, json.HarnessBaseline), Ct);
         await File.WriteAllTextAsync(proposalPath, JsonSerializer.Serialize(proposal, CoreJsonContext.Default.LearningProposal), Ct);
-        var publicKeyPath = Path.Combine(_root, "public.pem");
+        var publicKeyPath = Path.Join(_root, "public.pem");
         await File.WriteAllTextAsync(publicKeyPath, key.ExportSubjectPublicKeyInfoPem(), Ct);
         using var refusedOutput = new StringWriter();
         using var refusedError = new StringWriter();
@@ -336,8 +365,8 @@ public sealed class HarnessComparisonTests : IDisposable
             "--candidate", proposalPath, "--output", specPath], refusedOutput, refusedError));
         Assert.Contains("The output must be a new file", refusedError.ToString());
         Assert.Equal("", refusedOutput.ToString());
-        var output = new StringWriter();
-        var error = new StringWriter();
+        using var output = new StringWriter();
+        using var error = new StringWriter();
         var exit = await HarnessCommands.RunAsync(["compare", "--spec", specPath, "--baseline", baselinePath,
             "--candidate", proposalPath, "--proposal", proposal.Id, "--signing-key", keyPath], output, error);
         Assert.True(exit == 0, error.ToString() + output);
@@ -366,10 +395,20 @@ public sealed class HarnessComparisonTests : IDisposable
         var events = new RuntimeEventStore(_root, NullLogger<RuntimeEventStore>.Instance);
         var evidence = new EvidenceBundleService(new FileEvidenceBundleStore(_root), events, NullLogger<EvidenceBundleService>.Instance);
         var ledger = new GovernanceLedgerService(new FileGovernanceLedgerStore(_root), events, null, NullLogger<GovernanceLedgerService>.Instance);
-        Task<EvidenceBundle?> Import(HarnessComparisonEnvelope signed) => HarnessComparisonImport.ImportAsync(
-            proposal.Id, signed, config.Learning, learning, runtime, evidence, ledger, "operator", Ct);
+        Task<EvidenceBundle?> Import(HarnessComparisonEnvelope signed, GovernanceLedgerService? target = null) =>
+            HarnessComparisonImport.ImportAsync(proposal.Id, signed, config.Learning, learning, runtime, evidence,
+                target ?? ledger, "operator", Ct);
         Assert.Null(await Import(envelope with { Signature = null }));
         Assert.Null(await Import(envelope with { Report = envelope.Report with { EnvironmentDigest = new string('b', 64) } }));
+        var conflicting = new GovernanceLedgerService(new FileGovernanceLedgerStore(Path.Join(_root, "conflict")), events, null,
+            NullLogger<GovernanceLedgerService>.Instance);
+        await conflicting.CreateAsync(new GovernanceLedgerEntry
+        {
+            Id = "gov_" + envelope.Digest, Source = GovernanceLedgerSources.EvidenceReview, Decision = GovernanceDecisions.Approved,
+            ActionType = "harness_comparison_import", LearningProposalId = "lp_other", EvidenceBundleId = "evb_other"
+        }, Ct);
+        Assert.Null(await Import(envelope, conflicting));
+        Assert.Empty(await evidence.ListAsync(new EvidenceBundleListQuery { LearningProposalId = proposal.Id }, Ct));
         var bundle = await Import(envelope);
         Assert.NotNull(bundle);
         Assert.Equal(proposal.Id, bundle.LearningProposalId);
@@ -380,6 +419,21 @@ public sealed class HarnessComparisonTests : IDisposable
         Assert.Single(await evidence.ListAsync(new EvidenceBundleListQuery { LearningProposalId = proposal.Id }, Ct));
         Assert.Equal(bundle.Id, (await ledger.GetAsync("gov_" + envelope.Digest, Ct))!.EvidenceBundleId);
         Assert.Equal(LearningProposalStatus.Pending, (await learning.GetAsync(proposal.Id, Ct))!.Status);
+        Task<int>? replacement = null;
+        var replacedDuringImport = false;
+        snapshots.GetAsync(baseline.Snapshot.Id, Arg.Any<CancellationToken>()).Returns(_ => new ValueTask<HarnessSnapshot?>(ReplaceDuringValidationAsync()));
+        Assert.NotNull(await Import(envelope));
+        Assert.NotNull(replacement);
+        Assert.False(replacedDuringImport);
+        Assert.Equal(1, await replacement);
+
+        async Task<HarnessSnapshot?> ReplaceDuringValidationAsync()
+        {
+            replacement ??= Task.Run(() => HarnessComparisonImport.SaveProposalsAsync(store, [proposal], Ct), Ct);
+            replacedDuringImport |= await Task.WhenAny(replacement, Task.Delay(250, Ct)) == replacement;
+            return baseline.Snapshot;
+        }
+
         runtime.CurrentHarnessSnapshotId.Returns("stale");
         Assert.Null(await Import(envelope));
     }

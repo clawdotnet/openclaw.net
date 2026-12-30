@@ -122,7 +122,7 @@ public static class SkillLoader
 
     internal static string? ResolveManagedRoot(SkillLoadConfig config, ILogger logger)
         => string.IsNullOrWhiteSpace(config.ManagedRoot)
-            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".openclaw", "skills")
+            ? Path.Join(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".openclaw", "skills")
             : NormalizeManagedRootPath(config.ManagedRoot, logger);
 
     internal static SkillDefinition? PreviewTextManagedSkill(string content, string skillDir, SkillsConfig config, ILogger logger)
@@ -274,8 +274,10 @@ public static class SkillLoader
             foreach (var duplicateSlug in duplicateOwnerSlugs.OrderBy(static slug => slug, StringComparer.OrdinalIgnoreCase))
                 logger.LogWarning("Skipping duplicate owner-qualified skill slug '{Slug}' under {Dir}", duplicateSlug, rootDir);
 
+            // Duplicates never load, but a name claim check still has to see them.
             var skillDirectories = topLevelDirectories
-                .Concat(ownerQualifiedDirectories.Where(dir => !duplicateOwnerSlugs.Contains(Path.GetFileName(dir))))
+                .Concat(ownerQualifiedDirectories.Where(dir =>
+                    onDiscovered is not null || !duplicateOwnerSlugs.Contains(Path.GetFileName(dir))))
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(static dir => dir, StringComparer.Ordinal);
 
@@ -797,7 +799,15 @@ public static class SkillLoader
         {
             using var reader = new StringReader(yaml);
             var stream = new YamlStream();
-            stream.Load(reader);
+            try
+            {
+                stream.Load(reader);
+            }
+            catch (InvalidOperationException)
+            {
+                // YamlDotNet throws this, not YamlException, when nesting exceeds its own depth limit.
+                return false;
+            }
 
             if (stream.Documents.Count == 0)
                 return false;
