@@ -1,5 +1,7 @@
 # Comparing a harness proposal
 
+For generated read lessons, follow [recovery evaluation](HARNESS_RECOVERY.md). A standard live or simulated skill comparison only checks fixture behavior.
+
 Use an evaluator-controlled directory, separate from the agent workspace. Keep the corpus, expected outcomes, and signing key there. The CLI runs the native agent against isolated fixtures. The Gateway authenticates the report and stores evidence. Review, application and rollback remain separate operator decisions.
 
 ## Prepare the corpus before proposing an edit

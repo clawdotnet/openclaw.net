@@ -6,6 +6,8 @@ All notable changes to this project are tracked in this file.
 
 ### Harness evaluation
 
+- Add [read recovery evaluation](docs/HARNESS_RECOVERY.md) with synthetic faults, paired live search and single-use holdout acceptance.
+
 - Require signed, sealed read recovery evidence for analyzer-generated lessons. The review queue distinguishes fixture, behavioral and sealed results.
 
 - Added opt-in [read failure diagnosis](docs/HARNESS_LESSONS.md) and reviewed managed lessons with signed evidence, expiry and revocation.

@@ -22,7 +22,7 @@ public sealed record HarnessEvaluationSpec(string Id, HarnessEvaluationBudget Bu
 
 public sealed record HarnessEvaluationScenario(string Id, string Track, HarnessFixture Input,
     JsonElement? ExpectedAnswer = null, string[]? ExpectedRetrieval = null, Dictionary<string, string>? ExpectedNotes = null,
-    RecallTask? RecallTask = null);
+    RecallTask? RecallTask = null, RecoveryTask? Recovery = null);
 
 /// <summary>Only the input crosses the runtime boundary. Notes are in retrieval rank order.</summary>
 public sealed record HarnessFixture(string Prompt, HarnessNote[] Notes, string? SkillName = null,
@@ -62,6 +62,8 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
                 input.SkillName is not null && (!ValidId(input.SkillName) || scenario.Track != "fresh") ||
                 scenario.Track == "replay" && (scenario.ExpectedAnswer is not null || scenario.ExpectedNotes is not null || scenario.ExpectedRetrieval is not null))
                 throw new InvalidDataException("Invalid scenario, fixture, or track.");
+            if (scenario.Recovery is not null)
+                RecoveryEvaluation.Validate(scenario);
             if (scenario.RecallTask is not null)
                 RecallProtocol.Validate(scenario);
             if (input.Replay is not null)
@@ -69,6 +71,10 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
                 using var replay = new TrajectoryReplay(input.Replay);
             }
         }
+
+        if (spec.Scenarios.Any(s => s.Recovery is not null) &&
+            (spec.LiveModel is null || spec.Scenarios.Any(s => s.Recovery is null)))
+            throw new InvalidDataException("Recovery requires an explicit model and a dedicated recovery corpus.");
 
         return new()
         {
@@ -137,7 +143,7 @@ public sealed record HarnessExperiment(HarnessBaseline Baseline, LearningProposa
     private static bool ValidId(string? id) => id is { Length: > 0 and <= 128 } &&
         id.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-' or '.');
 
-    private static bool Matches(HarnessSnapshot snapshot, string kind, string name, string text) =>
+    internal static bool Matches(HarnessSnapshot snapshot, string kind, string name, string text) =>
         snapshot.Inputs.Any(i => i.Kind == kind && i.Name == name && i.ContentLength == text.Length &&
             i.ContentSha256 == Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text))));
 
