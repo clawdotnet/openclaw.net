@@ -121,6 +121,8 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     [InlineData("{\"user\":\"visible\",\"password\":\"private-example\",\n[2 more lines]", "visible", "[2 more lines]")]
     [InlineData("\"visible\",\n  \"client_secret\" : \"private-example\",\n  \"port\": 80", "visible", "\"port\": 80")]
     [InlineData("{\"user\":\"visible\",\"Api-Key\":\"private-exam", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"pass\\u0077ord\":\"private-1\",\n[more lines]", "visible", "user")]
+    [InlineData("[{\"\\u0074oken\":\"private-2", "[REDACTED]", "[{")]
     [InlineData("{\"user\":\"visible\",\"token\":\"private-\\\"example\\", "visible", "user")]
     [InlineData("{\"password\":\"private-1\"}\n{\"password\":\"private-2\",\"user\":\"visible\"}", "visible", "user")]
     [InlineData("{\"user\":\"visible\",\"cookie\":[\"private-1\",{\"a\":\"private-2\"},", "visible", "user")]

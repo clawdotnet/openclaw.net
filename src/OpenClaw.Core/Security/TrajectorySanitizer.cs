@@ -6,7 +6,7 @@ namespace OpenClaw.Core.Security;
 public static class TrajectorySanitizer
 {
     private static readonly Regex JsonFieldRegex = new(
-        @"""(?<key>[^""\\]{1,64})""\s*:\s*",
+        @"(?<key>""(?:[^""\\]|\\[\s\S]){1,64}"")\s*:\s*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // An unterminated string or scalar runs to the end of the text.
@@ -37,7 +37,7 @@ public static class TrajectorySanitizer
         for (var field = JsonFieldRegex.Match(text); field.Success;)
         {
             var start = field.Index + field.Length;
-            if (!IsSensitiveKey(field.Groups["key"].Value) || start == text.Length)
+            if (start == text.Length || !IsSensitivePartialKey(field.Groups["key"].Value))
             {
                 field = field.NextMatch();
                 continue;
@@ -51,6 +51,23 @@ public static class TrajectorySanitizer
             field = JsonFieldRegex.Match(text, end);
         }
         return masked is null ? text : masked.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    private static bool IsSensitivePartialKey(string quotedKey)
+    {
+        if (!quotedKey.Contains('\\'))
+            return IsSensitiveKey(quotedKey[1..^1]);
+
+        // Use the same escape rules as full documents. Mask values whose key cannot be decoded.
+        try
+        {
+            using var key = JsonDocument.Parse(quotedKey);
+            return IsSensitiveKey(key.RootElement.GetString()!);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            return true;
+        }
     }
 
     private static bool IsSensitiveKey(string name) =>
