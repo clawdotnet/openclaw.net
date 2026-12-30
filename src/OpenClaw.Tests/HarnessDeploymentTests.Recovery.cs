@@ -203,6 +203,17 @@ public sealed partial class HarnessDeploymentTests
     }
 
     [Fact]
+    public void MessageBytes_WhenToolCallIsReplayed_ShouldIncludeItsNameAndArgumentsInTheRehearsal()
+    {
+        const string path = "référence.txt";
+        var call = new FunctionCallContent("read-1", "read_file", new Dictionary<string, object?> { ["path"] = path });
+        var empty = HarnessEvaluationClient.MessageBytes([new ChatMessage(ChatRole.Assistant, "")]);
+        var withCall = HarnessEvaluationClient.MessageBytes([new ChatMessage(ChatRole.Assistant, [call])]);
+
+        Assert.Equal((long)System.Text.Encoding.UTF8.GetByteCount("read_file" + "path" + path), withCall - empty);
+    }
+
+    [Fact]
     public async Task RecoveryAccept_WhenTokenBudgetIsOneBelowTheMinimum_ShouldRefuseAndTheMinimumShouldSuffice()
     {
         Assert.SkipWhen(OperatingSystem.IsWindows(), "Private evaluator directories require Unix permissions.");
