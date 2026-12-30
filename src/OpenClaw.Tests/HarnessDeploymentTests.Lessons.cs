@@ -433,6 +433,36 @@ public sealed partial class HarnessDeploymentTests
 
     private async Task<string> StateAsync(string id) => (await _learning.GetAsync(id, Ct))!.HarnessApplication!.State;
 
+    [Fact]
+    public async Task ActivateAsync_WhenComparisonPageIsFull_ShouldSuspendWithoutRetiringTheLesson()
+    {
+        using var archive = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        var analyzer = Analyzer(archive);
+        var (proposal, _, _) = await ApplyLessonAsync(archive, analyzer);
+        var imports = await _evidence.ListAsync(new() { LearningProposalId = proposal.Id, Tag = "harness_comparison" }, Ct);
+        Assert.NotEmpty(imports);
+        var store = Substitute.For<IEvidenceBundleStore>();
+        store.ListAsync(Arg.Any<EvidenceBundleListQuery>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            var query = call.Arg<EvidenceBundleListQuery>();
+            // All expected reports fit on the page, but there could be a contrary report just beyond it.
+            IReadOnlyList<EvidenceBundle> page = imports.Concat(Enumerable.Range(0, query.Limit - imports.Count)
+                .Select(i => new EvidenceBundle { Id = $"evb_note_{i}", Title = "Review note" })).ToArray();
+            return ValueTask.FromResult(page);
+        });
+        var evidence = new EvidenceBundleService(store, new RuntimeEventStore(_root, NullLogger<RuntimeEventStore>.Instance),
+            NullLogger<EvidenceBundleService>.Instance);
+        var capped = new HarnessLessonService(_config, archive, _validation, _learning, evidence, _ledger, _clock);
+        var suspended = Start(lessons: capped);
+        await Deployment.ActivateAsync(suspended, Ct);
+
+        Assert.Empty(suspended.LoadedSkills);
+        Assert.Equal(HarnessApplicationStates.Applied, await StateAsync(proposal.Id));
+        var restored = Start(lessons: analyzer);
+        await Deployment.ActivateAsync(restored, Ct);
+        Assert.Single(restored.LoadedSkills);
+    }
+
     [Theory]
     [InlineData("archive")]
     [InlineData("run")]

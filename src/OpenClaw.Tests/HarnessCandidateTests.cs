@@ -15,13 +15,13 @@ namespace OpenClaw.Tests;
 public sealed class HarnessCandidateTests : IDisposable
 {
     private const string SkillText = "---\nname: compact-notes\ndescription: Keep project notes concise\n---\nSummarize known project facts in one sentence.";
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "openclaw-candidate-tests", Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "openclaw-candidate-tests", Guid.NewGuid().ToString("N"));
     private readonly GatewayConfig _config = new();
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
     public HarnessCandidateTests()
     {
-        _config.Skills.Load.ManagedRoot = Path.Combine(_root, "managed");
+        _config.Skills.Load.ManagedRoot = Path.Join(_root, "managed");
         _config.Learning.HarnessEvolutionEnabled = true;
         _config.Learning.HarnessCandidateEvaluation = new HarnessCandidateEvaluationSpec
         {
@@ -190,8 +190,8 @@ public sealed class HarnessCandidateTests : IDisposable
     public async Task ValidateAsync_WhenUpdatingManagedSkill_ShouldRequireTheActiveSkillInTheSnapshot(string lineEnding)
     {
         var managed = _config.Skills.Load.ManagedRoot!;
-        var directory = Directory.CreateDirectory(Path.Combine(managed, "compact-notes"));
-        var skillFile = Path.Combine(directory.FullName, "SKILL.md");
+        var directory = Directory.CreateDirectory(Path.Join(managed, "compact-notes"));
+        var skillFile = Path.Join(directory.FullName, "SKILL.md");
         var original = (SkillText + "\nKeep context.").ReplaceLineEndings(lineEnding);
         await File.WriteAllTextAsync(skillFile, original, Ct);
         _config.Skills.Load.IncludeBundled = false;
@@ -238,9 +238,9 @@ public sealed class HarnessCandidateTests : IDisposable
     public async Task ValidateAsync_WhenUpdatingSkillWithAdditionalFrontmatter_ShouldReject()
     {
         _config.Skills.Load.IncludeBundled = false;
-        var directory = Directory.CreateDirectory(Path.Combine(_config.Skills.Load.ManagedRoot!, "compact-notes"));
+        var directory = Directory.CreateDirectory(Path.Join(_config.Skills.Load.ManagedRoot!, "compact-notes"));
         var original = SkillText.Replace("\n---\n", "\nmetadata: {}\n---\n", StringComparison.Ordinal);
-        await File.WriteAllTextAsync(Path.Combine(directory.FullName, "SKILL.md"), original, Ct);
+        await File.WriteAllTextAsync(Path.Join(directory.FullName, "SKILL.md"), original, Ct);
         var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
         var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
             .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions).Build();
@@ -302,6 +302,26 @@ public sealed class HarnessCandidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateAsync_WhenDuplicateOwnerQualifiedDirectoriesClaimName_ShouldReject()
+    {
+        var managed = _config.Skills.Load.ManagedRoot!;
+        _config.Skills.Load.IncludeBundled = false;
+        _config.Skills.Load.ScanSubdirectories = false;
+        foreach (var owner in new[] { "@a", "@b" })
+        {
+            var directory = Directory.CreateDirectory(Path.Join(managed, owner, "compact-notes"));
+            await File.WriteAllTextAsync(Path.Join(directory.FullName, "SKILL.md"), SkillText, Ct);
+        }
+        Assert.Empty(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+
+        var snapshot = Snapshot();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("protected_skill_name", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
     public async Task ValidateAsync_WhenActiveManagedSkillWinsOverAnotherClaim_ShouldReject()
     {
         var managed = _config.Skills.Load.ManagedRoot!;
@@ -331,6 +351,8 @@ public sealed class HarnessCandidateTests : IDisposable
     [InlineData("Read ./guide.md.")]
     [InlineData("Read /shared/guide.md.")]
     [InlineData(@"Read C:\shared\guide.md.")]
+    [InlineData("Read **/etc/passwd**.")]
+    [InlineData("Read _./guide.md_.")]
     public async Task ValidateAsync_WhenTextReferencesAnExplicitExternalResource_ShouldReject(string instructions)
     {
         var snapshot = Snapshot();
@@ -345,6 +367,7 @@ public sealed class HarnessCandidateTests : IDisposable
     [InlineData("Suggest /help when the user is lost.")]
     [InlineData("Mention `/compact`, then stop.")]
     [InlineData("End with /status.")]
+    [InlineData("Suggest **/help**.")]
     public async Task ValidateAsync_WhenTextMentionsASlashCommand_ShouldAccept(string instructions)
     {
         var snapshot = Snapshot();
@@ -368,7 +391,7 @@ public sealed class HarnessCandidateTests : IDisposable
         runtime.LoadedSkills.Returns([new SkillDefinition
         {
             Name = "compact-notes", Description = "Workspace skill", Instructions = "Existing instructions",
-            Location = Path.Combine(_root, "workspace", "compact-notes"), Source = SkillSource.Workspace
+            Location = Path.Join(_root, "workspace", "compact-notes"), Source = SkillSource.Workspace
         }]);
         Assert.Equal("protected_skill_name", Assert.Single((await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct)).Result.Issues).Code);
         Assert.False(Directory.Exists(_config.Skills.Load.ManagedRoot));
@@ -384,7 +407,7 @@ public sealed class HarnessCandidateTests : IDisposable
 
         var snapshot = Snapshot();
         var (validator, runtime, _) = CreateValidator(snapshot);
-        var outside = Directory.CreateDirectory(Path.Combine(_root, "outside"));
+        var outside = Directory.CreateDirectory(Path.Join(_root, "outside"));
         var managed = _config.Skills.Load.ManagedRoot!;
         if (linkRoot)
         {
@@ -394,7 +417,7 @@ public sealed class HarnessCandidateTests : IDisposable
         else
         {
             Directory.CreateDirectory(managed);
-            Directory.CreateSymbolicLink(Path.Combine(managed, "compact-notes"), outside.FullName);
+            Directory.CreateSymbolicLink(Path.Join(managed, "compact-notes"), outside.FullName);
         }
 
         var outcome = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
