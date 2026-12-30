@@ -85,15 +85,29 @@ public sealed partial class HarnessDeploymentTests : IDisposable
         return (proposal.Id, await ImportAsync(runtime, proposal));
     }
 
-    private async Task<HarnessApplyRequest> ImportAsync(IAgentRuntime runtime, LearningProposal proposal, bool improved = true)
+    private async Task<HarnessApplyRequest> ImportAsync(IAgentRuntime runtime, LearningProposal proposal, bool improved = true, string? evidenceClass = null)
     {
         var candidate = proposal.HarnessEvolution!.Candidate!;
         var id = runtime.CurrentHarnessSnapshotId!;
-        var before = new HarnessObservation("fail", 1, 1, 1, 1, 0, "fixture", id);
+        evidenceClass ??= proposal.HarnessEvolution.Lesson is null ? "fixture" : improved ? "sealed" : "behavioral";
+        var live = evidenceClass != "fixture";
+        var before = new HarnessObservation("fail", 1, 3, 1, 1, 0, live ? "gpt-4o" : "fixture", id);
         var pair = HarnessComparison.Pair(candidate.Payload, "fix", "fresh", before, before with { Outcome = improved ? "pass" : "fail" });
         var digest = new string('a', 64);
-        var envelope = HarnessComparison.Seal(new(1, proposal.Id, id, candidate.PayloadDigest, candidate.EvaluationSpecDigest,
-            "1", digest, digest, digest, "simulated", "complete", HarnessComparison.Verdict([pair], "complete"), [pair]), _key);
+        var report = new HarnessComparisonReport(1, proposal.Id, id, candidate.PayloadDigest, candidate.EvaluationSpecDigest,
+            "1", digest, digest, digest, live ? "live" : "simulated", "complete", HarnessComparison.Verdict([pair], "complete"), [pair]);
+        if (evidenceClass is "behavioral" or "sealed")
+        {
+            var proof = new HarnessRecoveryEvidence(HarnessRecoveryGate.Grader, "native", "fix", "reading", "read_file", "timeout",
+                new(1, false, "unresolved"), new(2, true, improved ? "recovered" : "unsupported"));
+            report = report with { Recovery = proof };
+            if (evidenceClass == "sealed")
+            {
+                var seal = new HarnessRecoveryHoldout(HarnessComparison.Seal(report).Digest, new string('b', 64), 9, 5, 4, true, 1);
+                report = report with { Recovery = proof with { Holdout = seal } };
+            }
+        }
+        var envelope = HarnessComparison.Seal(report, _key);
         Assert.NotNull(await HarnessComparisonImport.ImportAsync(proposal.Id, envelope, _config.Learning,
             _learning, runtime, _evidence, _ledger, "operator", Ct));
         return new(id, candidate.PayloadDigest, envelope.Digest);

@@ -38,7 +38,8 @@ public static class HarnessSnapshotFactory
         var builder = new HarnessSnapshotBuilder(runtime)
             .AddContent(HarnessSnapshotInputKinds.SystemPrompt, "assembled", assembledSystemPrompt)
             .AddContent(HarnessSnapshotInputKinds.Hook, "order", Encode(hookTypeNames))
-            .AddSetting("llm.provider", settings.Provider)
+            // Provider lookup ignores case, so "OpenAI" and "openai" are the same harness.
+            .AddSetting("llm.provider", settings.Provider.ToLowerInvariant())
             .AddSetting("llm.model", settings.Model)
             .AddSetting("llm.fallback_models", Encode(settings.FallbackModels))
             .AddSetting("llm.max_tokens", settings.MaxTokens)

@@ -6,6 +6,8 @@ All notable changes to this project are tracked in this file.
 
 ### Harness evaluation
 
+- Require signed, sealed read recovery evidence for analyzer-generated lessons. The review queue distinguishes fixture, behavioral and sealed results.
+
 - Added opt-in [read failure diagnosis](docs/HARNESS_LESSONS.md) and reviewed managed lessons with signed evidence, expiry and revocation.
 
 - Added opt-in [explicit application and rollback](docs/HARNESS_EVOLUTION.md#explicit-deployment) for one reviewed managed skill or sealed recall patch at a time. Changes activate on a controlled Gateway restart.
