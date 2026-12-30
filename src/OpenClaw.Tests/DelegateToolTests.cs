@@ -150,7 +150,8 @@ public sealed class DelegateToolTests
                 TurnContext = new TurnContext
                 {
                     SessionId = parentSession.Id,
-                    ChannelId = parentSession.ChannelId
+                    ChannelId = parentSession.ChannelId,
+                    HarnessEvidenceEnabled = true
                 }
             };
 
@@ -159,6 +160,7 @@ public sealed class DelegateToolTests
                 """, context, TestContext.Current.CancellationToken);
 
             Assert.Equal("delegated-result", result);
+            Assert.True(context.TurnContext.GetHarnessEvidence(TimeSpan.Zero, cancellationObserved: false)!.HasDelegatedRun);
             var parentSummary = Assert.Single(parentSession.DelegatedSessions);
             Assert.Equal("reviewer", parentSummary.Profile);
             Assert.Equal("completed", parentSummary.Status);

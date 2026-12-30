@@ -245,6 +245,7 @@ internal sealed class AgentTurnAccounting
             CorrelationId = turnCtx.CorrelationId,
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
+            HarnessCallOrdinal = turnCtx.NextHarnessUsageOrdinal(),
             SessionId = session.Id,
             ChannelId = session.ChannelId,
             ProviderId = providerId,
