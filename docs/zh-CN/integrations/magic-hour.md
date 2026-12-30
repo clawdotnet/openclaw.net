@@ -52,6 +52,8 @@ export MAGIC_HOUR_AUTHORIZATION="Bearer ${MAGIC_HOUR_API_KEY:?Set MAGIC_HOUR_API
 
 在发现工具及服务器发生变化时，限制 Agent 访问。设置好审批后，重启网关并检查实际工具列表。在此配置下，OpenClaw.NET 会为 Agent 可见的工具名称添加 `magic_hour_` 前缀，例如 `magic_hour_get_account_info`、`magic_hour_generate_image` 和 `magic_hour_wait_for_image_project`。参阅服务提供方的[工具与积分文档](https://docs.magichour.ai/integration/model-context-protocol)，确认所有消耗积分或更改状态的工具（包括新发现的工具）均已纳入审批后再允许 Agent 使用。修改审批设置后需再次重启。
 
+如果每次付费或删除操作都必须单独确认，请检查网关中已保存的工具授权，并撤销与该工具及当前会话或渠道和发送者匹配的授权。即使新建会话，之前授予同一渠道和发送者的权限也可能跳过审批提示。
+
 ## 示例提示词
 
 - “查看我的 Magic Hour 套餐和积分余额。”

@@ -52,6 +52,8 @@ If you run the gateway as a service, inject the full `Bearer <key>` value as `MA
 
 Keep agent access restricted during discovery and whenever the server changes. After setting approvals, restart the gateway and check the actual tool list. OpenClaw.NET prefixes agent-visible names with `magic_hour_` for this configuration. For example, look for `magic_hour_get_account_info`, `magic_hour_generate_image`, and `magic_hour_wait_for_image_project`. Review the provider's [tool and credit documentation](https://docs.magichour.ai/integration/model-context-protocol) and cover all spending and state-changing tools, including newly discovered names, before permitting agent use. Restart again after editing approval settings.
 
+If every paid action or deletion needs a fresh prompt, review saved tool approvals and revoke matching grants for the session or channel and sender. Starting a new session alone does not clear a grant tied to the channel and sender.
+
 ## Example prompts
 
 - "Check my Magic Hour plan and credit balance."
