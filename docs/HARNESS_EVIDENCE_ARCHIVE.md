@@ -11,6 +11,7 @@ Enable both `OpenClaw:Learning:HarnessIdentityEnabled` and `OpenClaw:Learning:Ha
 | `POST /admin/harness/archive` | Capture retained evidence using JSON with `sessionId` and `turnId`. Use the runtime turn ID from authorized session detail or private telemetry. |
 | `GET /admin/harness/archive` | List current run manifests, newest first. |
 | `GET /admin/harness/archive/{id}` | Read a manifest, sanitized detailed trace, and outcome labels by archive run ID. |
+| `GET /admin/harness/archive/{id}/compare/{otherId}` | Compare two ordered read timelines and locate the first difference. |
 | `POST /admin/harness/archive/{id}/feedback` | Append operator feedback using JSON with a `note` of up to 2,000 characters. |
 
 The routes use trajectory-export authorization. Writes also require operator mutation access and the existing CSRF check for browser sessions. A turn with no retained terminal record or history returns `404` without using an archive slot. Archive responses use `Cache-Control: no-store`. The ordinary trajectory endpoint and replay fixtures retain their existing schemas.
@@ -47,6 +48,18 @@ Use `trace.toolAudits` and the invocation ID to inspect the optional `harnessRes
 Treat absent fields, older records, errors, intercepted output that changed, and unsupported tools as **unknown**. The executor takes evidence only from the built-in implementations. Text that looks like a pagination hint or coverage label has no effect. Coverage alone establishes neither answer correctness nor task success. A toolset digest without a matching `trace.toolsets` entry also leaves the per-tool detail unknown. These fields do not change archive completeness, lesson approval or deployment criteria, with one exception. If a trace would exceed the size limit, the archive drops `toolsets` and `visibleSkillIds`, keeps the toolset digests and records the `call_detail_omitted_for_size` gap.
 
 The added fields store digests and coverage labels only. They can still identify known inputs by comparison. The existing private usage and tool audit logs also carry this metadata when capture is enabled. Usage records hold only the toolset digest. The lists go to `audit/harness-toolsets.jsonl` when a Gateway process first uses them. A list is repeated only after about 4 MiB of other lists, because capture reads the last 8 MiB of the file. Ordinary provider usage, integration and tool audit responses omit the added fields. Plan for larger audit records within the existing retention limits.
+
+## Compare read timelines
+
+In lesson review, expand **Compare read timelines** and select two sources. The comparison endpoint also works independently of the analyzer. It requires operator access with `admin.trajectory.export`. Supply two different complete, stable, uncancelled root turns from one session and snapshot. Invalid or repeated IDs return HTTP 400, unavailable runs return 404 and incompatible evidence returns 409.
+
+Each side lists up to 128 audited reads in audit order. Larger inputs are rejected. The one-based `firstDifference` compares the observed audit position, tool, outcome, coverage, local operation number and model call. It points to the first extra read if one list ends early and is null for matching sequences. The comparison excludes retrospective `recoveredBy` annotations. An empty list means there were no supported audited reads.
+
+With capture enabled, built-in `read_file` and `web_fetch` can attach a `readOperation` to the audit. Its ID is a truncated HMAC with a random key that stays in the turn. It covers the resolved file path or the exact requested URL, format and effective language. Paging, length limits and timeouts can change across retries. The ID reveals repeat access within that turn. The comparison and analyzer replace IDs with numbers in first-seen order, independently for each turn. Matching numbers across turns imply no shared resource.
+
+A failure or timeout can show the audit number of a later **complete** read for the same operation after another model call. Parallel calls, unrelated successes, partial or unknown coverage and legacy events without a link cannot establish recovery. A denial interrupts matching for that operation, or for that tool when the operation is unknown. `web_search` and `load_skill` appear without retry links. Recovery describes the read only. Check answer quality independently.
+
+Some denials, such as an operator rejecting a read at its approval prompt, appear only in history. Without an audit ordinal, the comparison and analyzer cannot place that denial safely and reject the timeline, even if the archive is otherwise complete.
 
 ## Storage
 

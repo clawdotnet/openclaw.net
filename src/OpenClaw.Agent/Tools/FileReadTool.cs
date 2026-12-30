@@ -30,6 +30,7 @@ public sealed class FileReadTool : ITool
         startLine = Math.Max(1, startLine);
         maxLines = Math.Clamp(maxLines, 1, 5_000);
         var resolvedPath = ToolPathPolicy.ResolveRealPath(path);
+        ToolReadReport.Identify(Name, resolvedPath);
 
         if (!ToolPathPolicy.IsReadAllowed(_config, resolvedPath))
             return ToolReadReport.Refused($"Error: Read access denied for path: {path}");

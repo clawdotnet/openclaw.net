@@ -4630,6 +4630,66 @@
             return `<div class="muted">Component: ${escapeHtml(harness.component || 'unknown')} · Apply: ${escapeHtml(harness.applyMode || 'manual_only')} · Regression: ${escapeHtml((harness.regressionCategories || []).join(', ') || 'none')}</div>`;
         }
 
+        function renderReadComparison(sources) {
+            if (!Array.isArray(sources) || sources.length < 2) return '';
+            const options = selected => sources.map((s, i) => {
+                const label = s.supporting ? 'supporting' : s.contrary ? 'contrary' : 'context';
+                return `<option value="${escapeHtml(s.runId)}" ${s === selected ? 'selected' : ''}>Run ${i + 1} · ${label} · ${escapeHtml(s.runId.slice(0, 8))}</option>`;
+            }).join('');
+            const left = sources.find(s => s.supporting) || sources[0];
+            const right = sources.find(s => s !== left && s.contrary) || sources.find(s => s !== left);
+            return `<details data-read-comparison>
+                <summary>Compare read timelines</summary>
+                <div class="actions">
+                    <label>Left run <select data-left>${options(left)}</select></label>
+                    <label>Right run <select data-right>${options(right)}</select></label>
+                    <button type="button" data-compare-reads>Compare</button>
+                </div>
+                <div class="muted">Operation numbers restart in each run. Recovery describes the read. Answer quality is evaluated separately.</div>
+                <div aria-live="polite" data-timeline></div>
+            </details>`;
+        }
+
+        function renderReadTimeline({ left, right, firstDifference }) {
+            const count = Math.max(left.length, right.length);
+            if (!count) return 'Neither turn has an audited read.';
+            const step = event => {
+                if (!event) return '—';
+                const parts = [event.tool, event.outcome];
+                if (event.operation != null) parts.push(`operation ${event.operation}`, `model call ${event.callOrdinal}`);
+                if (event.outcome === 'completed') parts.push(event.coverage || 'coverage unknown');
+                if (event.recoveredBy != null) parts.push(`recovered at audit ${event.recoveredBy}`);
+                return escapeHtml(`Audit ${event.auditOrdinal} · ${parts.join(' · ')}`);
+            };
+            const rows = Array.from({ length: count }, (_, i) => `<tr>
+                <th scope="row">${i + 1 === firstDifference ? '<strong>First difference</strong> · ' : ''}${i + 1}</th>
+                <td>${step(left[i])}</td><td>${step(right[i])}</td></tr>`).join('');
+            return `<table><caption>${firstDifference == null ? 'Matching read sequences' : 'Read comparison'}</caption>
+                <thead><tr><th>Read</th><th>Left run</th><th>Right run</th></tr></thead><tbody>${rows}</tbody></table>`;
+        }
+
+        async function compareReads(panel) {
+            const left = panel.querySelector('[data-left]').value;
+            const right = panel.querySelector('[data-right]').value;
+            const output = panel.querySelector('[data-timeline]');
+            if (left === right) {
+                output.textContent = 'Choose two different runs.';
+                return;
+            }
+            const controls = panel.querySelectorAll('select, button');
+            controls.forEach(c => c.disabled = true);
+            output.textContent = 'Loading read timelines…';
+            try {
+                const { resp, data } = await api(`/admin/harness/archive/${encodeURIComponent(left)}/compare/${encodeURIComponent(right)}`);
+                if (resp.ok) output.innerHTML = renderReadTimeline(data);
+                else output.textContent = data?.error || `Comparison unavailable (${resp.status}).`;
+            } catch {
+                output.textContent = 'Could not load read timelines.';
+            } finally {
+                controls.forEach(c => c.disabled = false);
+            }
+        }
+
         function renderLessonEvidence(lesson) {
             if (!lesson) return '';
             const studies = lesson.experiments || [];
@@ -4641,6 +4701,7 @@
                 <div>${escapeHtml(lesson.scenarioId)} · expires ${escapeHtml(lesson.expiresAtUtc)}</div>
                 <div>${supporting} supporting turns · ${contrary} contrary turns</div>
                 <div>Only sealed recovery evidence can qualify for application. Contrary behavioral results block deployment.</div>
+                ${renderReadComparison(lesson.sources)}
                 ${renderLearningList('Signed comparisons', rows)}`;
         }
 
@@ -6315,7 +6376,17 @@
             await loadLearningProposalDetail(decodeURIComponent(inspect.getAttribute('data-learning-inspect') || ''));
         });
 
+        learningDetailOutput.addEventListener('change', event => {
+            const panel = event.target.closest('[data-read-comparison]');
+            if (panel) panel.querySelector('[data-timeline]').textContent = '';
+        });
+
         learningDetailOutput.addEventListener('click', event => {
+            const compare = event.target.closest('button[data-compare-reads]');
+            if (compare) {
+                void compareReads(compare.closest('[data-read-comparison]'));
+                return;
+            }
             const button = event.target.closest('button[data-learning-load-automation]');
             if (!button) return;
             const draft = learningState.detail?.proposal?.automationDraft;

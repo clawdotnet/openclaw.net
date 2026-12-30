@@ -142,6 +142,9 @@ public sealed partial class WebFetchTool : ITool, IDisposable
             return ToolReadReport.Failed("Error: Invalid URL. Only http:// and https:// are supported.");
         }
 
+        // Paging and timeout limits may change on retry. A different representation is a different read.
+        if (observe is not null)
+            ToolReadReport.Identify(Name, $"{url.Length}:{url}{format.Length}:{format}{acceptLanguage}");
         var current = uri;
         var redirects = 0;
         while (true)
