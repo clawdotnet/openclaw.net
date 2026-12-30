@@ -62,8 +62,10 @@ static async Task<RecallResponse> ExecuteAsync(RecallRequest request)
     };
     await using var memory = new FileMemoryStore(config.Memory.StoragePath, 1);
     foreach (var note in input.Notes)
-    {
         await memory.SaveNoteAsync(note.Key, note.Text, ct);
+    // Read back only after every save, so one note overwriting another is detected.
+    foreach (var note in input.Notes)
+    {
         if (await memory.LoadNoteAsync(note.Key, ct) != note.Text)
             throw new InvalidDataException();
     }
