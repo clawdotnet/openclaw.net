@@ -611,11 +611,7 @@ internal static partial class AdminEndpoints
                 profilesImported++;
             }
 
-            foreach (var proposal in bundle.Proposals.Where(static proposal => !string.IsNullOrWhiteSpace(proposal.Id)))
-            {
-                await proposalStore.SaveProposalAsync(proposal, ctx.RequestAborted);
-                proposalsImported++;
-            }
+            proposalsImported += await HarnessComparisonImport.SaveProposalsAsync(proposalStore, bundle.Proposals, ctx.RequestAborted);
 
             foreach (var automation in bundle.Automations.Where(static automation => !string.IsNullOrWhiteSpace(automation.Id)))
             {
@@ -821,11 +817,7 @@ internal static partial class AdminEndpoints
                 profilesImported++;
             }
 
-            foreach (var proposal in bundle.Proposals.Where(static proposal => !string.IsNullOrWhiteSpace(proposal.Id)))
-            {
-                await proposalStore.SaveProposalAsync(proposal, ctx.RequestAborted);
-                proposalsImported++;
-            }
+            proposalsImported += await HarnessComparisonImport.SaveProposalsAsync(proposalStore, bundle.Proposals, ctx.RequestAborted);
 
             foreach (var automation in bundle.Automations.Where(static automation => !string.IsNullOrWhiteSpace(automation.Id)))
             {

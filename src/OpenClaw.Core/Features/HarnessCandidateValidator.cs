@@ -192,7 +192,8 @@ public static class HarnessCandidateValidator
                 StringSplitOptions.RemoveEmptyEntries)
             .Any(static item =>
             {
-                var token = item.AsSpan().Trim('`');
+                // Markdown code and emphasis marks must not hide a path prefix.
+                var token = item.AsSpan().Trim("`*_");
                 // A single word such as `/help` is a command; a path has another separator or an extension.
                 return token.Length > 1 && token[0] == '/' && token[1..].TrimEnd(".,;:!?").ContainsAny('/', '.') ||
                     token.StartsWith("./", StringComparison.Ordinal) ||
