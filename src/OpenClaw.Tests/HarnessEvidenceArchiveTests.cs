@@ -18,6 +18,129 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     private static readonly string TurnId = new('a', 32);
     private static readonly string InvocationId = new('b', 32);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CaptureAsync_WhenReadingAuditFiles_ShouldKeepOnlyValidExposureAndCoverage(bool malformed)
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var session = BuildSession(snapshot.Id);
+        var digest = HarnessCallExposure.Digest("fixture");
+        var tools = new[] { new HarnessAdvertisedTool(digest, digest, digest, null) };
+        var exposure = new HarnessCallExposure(HarnessCallExposure.ToolsetDigest(tools), tools, [digest],
+            malformed ? "/private/model" : digest);
+        using (var usage = new TurnTokenUsageAuditLog(Path.Join(_root, "audit", "turn-token-usage.jsonl")))
+        {
+            usage.RecordTurn(Usage(snapshot.Id, TurnId, 1) with { HarnessExposure = exposure });
+            usage.RecordTurn(Usage(snapshot.Id, TurnId, 2));
+        }
+        using (var audit = new ToolAuditLog(Path.Join(_root, "audit", "tool-audit.jsonl")))
+            audit.Record(Audit(snapshot.Id, TurnId, InvocationId) with
+            {
+                ToolName = "read_file",
+                HarnessResult = new(malformed ? "/private/output" : "partial")
+            });
+
+        using var empty = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), empty);
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(session, TurnId, Ct));
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Equal(malformed ? null : exposure.ToolsetSha256, run.Trace.Usage[0].HarnessExposure?.ToolsetSha256);
+        Assert.Null(run.Trace.Usage[1].HarnessExposure);
+        if (malformed)
+            Assert.Null(run.Trace.Toolsets);
+        else
+            Assert.Equal(digest, Assert.Single(Assert.Single(run.Trace.Toolsets!).Tools).NameSha256);
+        Assert.Equal(malformed ? null : "partial", Assert.Single(run.Trace.ToolAudits).HarnessResult?.DataCoverage);
+        Assert.DoesNotContain("/private/", JsonSerializer.Serialize(run, CoreJsonContext.Default.HarnessEvidenceRun));
+        Assert.Equal(HarnessEvidenceOutcomeKinds.Unknown, Assert.Single(run.Outcomes).Kind);
+    }
+
+    private static HarnessCallExposure Exposure(int tools, int seed, int skills = 0)
+    {
+        var list = Enumerable.Range(0, tools).Select(index =>
+        {
+            var digest = HarnessCallExposure.Digest($"{seed}:{index}");
+            return new HarnessAdvertisedTool(digest, digest, digest, null);
+        }).ToArray();
+        return new(HarnessCallExposure.ToolsetDigest(list), list,
+            Enumerable.Range(0, skills).Select(index => HarnessCallExposure.Digest("skill" + index)).ToArray(), null);
+    }
+
+    [Fact]
+    public async Task RecordTurn_WhenToolsetRepeats_ShouldWriteItOnceAndKeepUsageRecordsSmall()
+    {
+        var directory = Path.Join(_root, "audit");
+        using (var log = new TurnTokenUsageAuditLog(Path.Join(directory, "turn-token-usage.jsonl")))
+        {
+            for (var call = 1; call <= 20; call++)
+                log.RecordTurn(Usage("snapshot", TurnId, call) with { HarnessExposure = Exposure(100, call % 2) });
+        }
+
+        var usage = await File.ReadAllLinesAsync(Path.Join(directory, "turn-token-usage.jsonl"), Ct);
+        Assert.Equal(20, usage.Length);
+        Assert.All(usage, line => Assert.InRange(line.Length, 1, 1024));
+        Assert.Equal(2, (await File.ReadAllLinesAsync(Path.Join(directory, "harness-toolsets.jsonl"), Ct)).Length);
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenReusedToolsetWasPushedOutOfTheAuditTail_ShouldStillResolveItsDetail()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var directory = Path.Join(_root, "audit");
+        var reused = Exposure(100, 0);
+        using (var log = new TurnTokenUsageAuditLog(Path.Join(directory, "turn-token-usage.jsonl")))
+        {
+            var other = new string('d', 32);
+            log.RecordTurn(Usage(snapshot.Id, other, 1) with { HarnessExposure = reused });
+            for (var call = 2; call <= 200; call++)
+                log.RecordTurn(Usage(snapshot.Id, other, call) with { HarnessExposure = Exposure(256, call) });
+            log.RecordTurn(Usage(snapshot.Id, TurnId, 1) with { HarnessExposure = reused });
+            log.RecordTurn(Usage(snapshot.Id, TurnId, 2) with { HarnessExposure = reused });
+        }
+        var lists = Path.Join(directory, "harness-toolsets.jsonl");
+        Assert.True(new FileInfo(lists).Length > TurnTokenUsageAuditLog.ToolsetTailBytes);
+        Assert.Equal(2, (await File.ReadAllLinesAsync(lists, Ct)).Count(line => line.Contains(reused.ToolsetSha256, StringComparison.Ordinal)));
+
+        using var audits = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, new ProviderUsageTracker(), audits);
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(BuildSession(snapshot.Id), TurnId, Ct));
+
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        var detail = Assert.Single(run.Trace.Toolsets!);
+        Assert.Equal(reused.ToolsetSha256, detail.ToolsetSha256);
+        Assert.Equal(100, detail.Tools.Length);
+    }
+
+    [Fact]
+    public async Task CaptureAsync_WhenCallDetailExceedsTheLimit_ShouldDropItAndRecordAGap()
+    {
+        using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
+        using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native).AddSetting("test", "one").Build();
+        await snapshots.SaveAsync(snapshot, Ct);
+        var usage = new ProviderUsageTracker();
+        for (var call = 1; call <= 80; call++)
+            usage.RecordTurn(Usage(snapshot.Id, TurnId, call) with { HarnessExposure = Exposure(256, call, skills: 4) });
+        using var audits = new ToolAuditLog(null);
+        var service = CreateService(store, snapshots, usage, audits);
+
+        var manifest = Assert.IsType<HarnessEvidenceManifest>(await service.CaptureAsync(BuildSession(snapshot.Id), TurnId, Ct));
+
+        Assert.Contains("call_detail_omitted_for_size:" + TurnId, manifest.Gaps);
+        var run = Assert.IsType<HarnessEvidenceRun>(await store.ReadAsync(manifest.Id, Ct));
+        Assert.Null(run.Trace.Toolsets);
+        Assert.Equal(80, run.Trace.Usage.Count);
+        Assert.All(run.Trace.Usage, item => Assert.Null(item.HarnessExposure!.VisibleSkillIds));
+        Assert.Equal(Exposure(256, 1).ToolsetSha256, run.Trace.Usage[0].HarnessExposure!.ToolsetSha256);
+    }
+
     [Fact]
     public async Task CaptureAsync_WhenRetainedSourcesOverlap_ShouldJoinExactIdsAndKeepRawEvidenceSanitized()
     {
@@ -37,7 +160,11 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
             durable.RecordTurn(Usage(snapshot.Id, new string('d', 32), 1));
         }
         usage.RecordTurn(record);
-        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2) with { IsEstimated = true, ModelId = "fallback" });
+        var exposure = new HarnessCallExposure(HarnessCallExposure.ToolsetDigest([]), [], [], null);
+        usage.RecordTurn(Usage(snapshot.Id, TurnId, 2) with
+        {
+            IsEstimated = true, ModelId = "fallback", HarnessExposure = exposure
+        });
         audits.Record(Audit(snapshot.Id, TurnId, InvocationId));
         audits.Record(Audit(snapshot.Id, new string('d', 32), new string('e', 32)));
 
@@ -49,6 +176,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.False(run.Trace.Usage[0].IsEstimated);
         Assert.True(run.Trace.Usage[1].IsEstimated);
         Assert.Equal("fallback", run.Trace.Usage[1].ModelId);
+        Assert.Equal(exposure.ToolsetSha256, run.Trace.Usage[1].HarnessExposure?.ToolsetSha256);
         Assert.Equal(InvocationId, Assert.Single(run.Trace.ToolAudits).InvocationId);
         Assert.Equal(1, run.Trace.ToolAudits[0].AuditOrdinal);
         Assert.Equal(25, run.Trace.ToolAudits[0].DurationMs);

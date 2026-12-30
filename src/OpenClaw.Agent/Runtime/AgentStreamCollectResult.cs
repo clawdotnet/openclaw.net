@@ -12,6 +12,7 @@ internal sealed class AgentStreamCollectResult
     public int CacheReadTokens { get; set; }
     public int CacheWriteTokens { get; set; }
     public string? ProviderId { get; set; }
+    public string? ReportedModelId { get; set; }
     public string? ModelId { get; set; }
     public bool IsUsageEstimated { get; set; }
     public TimeSpan Elapsed { get; set; }

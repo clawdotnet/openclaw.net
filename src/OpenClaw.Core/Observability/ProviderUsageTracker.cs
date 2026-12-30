@@ -107,6 +107,12 @@ public sealed class ProviderUsageTracker
             estimatedInputTokensByComponent);
 
     public IReadOnlyList<TurnTokenUsageRecord> RecentTurns(string? sessionId = null, int limit = 50)
+        => ReadRecentTurns(sessionId, limit, includeHarnessExposure: false);
+
+    internal IReadOnlyList<TurnTokenUsageRecord> RecentHarnessTurns(string sessionId, int limit = 50)
+        => ReadRecentTurns(sessionId, limit, includeHarnessExposure: true);
+
+    private IReadOnlyList<TurnTokenUsageRecord> ReadRecentTurns(string? sessionId, int limit, bool includeHarnessExposure)
     {
         var normalizedLimit = Math.Clamp(limit, 1, MaxRecentTurns);
         var items = _recentTurns.ToArray()
@@ -114,6 +120,7 @@ public sealed class ProviderUsageTracker
                 || string.Equals(item.SessionId, sessionId, StringComparison.Ordinal))
             .OrderByDescending(static item => item.TimestampUtc)
             .Take(normalizedLimit)
+            .Select(item => includeHarnessExposure || item.HarnessExposure is null ? item : item with { HarnessExposure = null })
             .ToArray();
 
         return items;

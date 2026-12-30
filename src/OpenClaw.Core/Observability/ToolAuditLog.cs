@@ -13,8 +13,10 @@ public sealed record ToolAuditEntry
     public string? HarnessTurnId { get; init; }
     public string? HarnessInvocationId { get; init; }
     public int? HarnessAuditOrdinal { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Models.HarnessToolEvidence? HarnessResult { get; init; }
     /// <summary>Set when a built-in read returned an error as text: failure, timeout or denied.</summary>
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReportedOutcome { get; init; }
     public required DateTimeOffset TimestampUtc { get; init; }
     public required string ToolName { get; init; }

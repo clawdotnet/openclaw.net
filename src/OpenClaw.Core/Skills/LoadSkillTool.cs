@@ -2,6 +2,7 @@ using System.Security;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenClaw.Core.Abstractions;
+using OpenClaw.Core.Models;
 using OpenClaw.Core.Observability;
 
 namespace OpenClaw.Core.Skills;
@@ -43,6 +44,10 @@ public sealed class LoadSkillTool : ITool
         """{"type":"object","properties":{"skill":{"type":"string","description":"Skill name to load (as listed in <available-skills>)"}},"required":["skill"]}""";
 
     public ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+        => ExecuteObservedAsync(argumentsJson, ct, null);
+
+    public ValueTask<string> ExecuteObservedAsync(string argumentsJson, CancellationToken ct,
+        Action<HarnessToolEvidence>? observe)
     {
         ct.ThrowIfCancellationRequested();
 
@@ -80,6 +85,8 @@ public sealed class LoadSkillTool : ITool
             sections.Add(RenderResourceManifest(match));
         }
 
+        observe?.Invoke(new(SkillId: HarnessCallExposure.Digest(match.Name),
+            SkillInstructionsSha256: HarnessCallExposure.Digest(match.Instructions)));
         return ValueTask.FromResult(string.Join("\n\n", sections) + "\n");
     }
 

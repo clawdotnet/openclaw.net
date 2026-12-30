@@ -40,6 +40,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
         var executionContext = AgentExecutionContextScope.Current;
         var messageList = messages as IReadOnlyList<ChatMessage> ?? [.. messages];
         options ??= new ChatOptions();
+        var exposure = HarnessCallCapture.Capture(executionContext.TurnContext, options);
         var estimate = LlmExecutionEstimateBuilder.Create(
             messageList,
             executionContext.SkillPromptLength);
@@ -61,7 +62,8 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
             result.ModelId,
             result.Response.Usage?.InputTokenCount,
             result.Response.Usage?.OutputTokenCount,
-            PromptCacheUsageExtractor.FromUsage(result.Response.Usage));
+            PromptCacheUsageExtractor.FromUsage(result.Response.Usage),
+            exposure.WithModel(result.Response.ModelId));
 
         _telemetry.TagProvider(Activity.Current, result.ProviderId, result.ModelId);
         return result.Response;
@@ -75,6 +77,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
         var executionContext = AgentExecutionContextScope.Current;
         var messageList = messages as IReadOnlyList<ChatMessage> ?? [.. messages];
         options ??= new ChatOptions();
+        var exposure = HarnessCallCapture.Capture(executionContext.TurnContext, options);
         var estimate = LlmExecutionEstimateBuilder.Create(
             messageList,
             executionContext.SkillPromptLength);
@@ -90,10 +93,12 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
         long? inputTokens = null;
         long? outputTokens = null;
         var cacheUsage = PromptCacheUsage.Empty;
+        string? reportedModel = null;
         var streamedText = new StringBuilder();
 
         await foreach (var update in result.Updates.WithCancellation(cancellationToken))
         {
+            reportedModel = HarnessCallCapture.ObserveModel(reportedModel, update.ModelId);
             if (!string.IsNullOrEmpty(update.Text))
                 streamedText.Append(update.Text);
 
@@ -122,6 +127,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
             inputTokens,
             outputTokens,
             cacheUsage,
+            exposure.WithModel(reportedModel),
             fallbackOutputLength: streamedText.Length);
 
         _telemetry.TagProvider(Activity.Current, result.ProviderId, result.ModelId);
@@ -143,6 +149,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
         long? inputTokens,
         long? outputTokens,
         PromptCacheUsage cacheUsage,
+        HarnessCallExposure? exposure,
         int fallbackOutputLength = 0)
     {
         var resolvedInputTokens = inputTokens is > 0
@@ -171,6 +178,7 @@ internal sealed class MafExecutionServiceChatClient : IChatClient
             HarnessSnapshotId = executionContext.TurnContext.HarnessSnapshotId,
             HarnessTurnId = executionContext.TurnContext.HarnessTurnId,
             HarnessCallOrdinal = executionContext.TurnContext.NextHarnessUsageOrdinal(),
+            HarnessExposure = exposure,
             SessionId = executionContext.Session.Id,
             ChannelId = executionContext.Session.ChannelId,
             ProviderId = providerId,

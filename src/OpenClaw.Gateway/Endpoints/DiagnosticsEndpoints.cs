@@ -99,7 +99,8 @@ internal static class DiagnosticsEndpoints
 
             var auditLog = app.Services.GetRequiredService<OpenClaw.Core.Observability.ToolAuditLog>();
             var effectiveLimit = limit is > 0 and <= 1000 ? limit.Value : 100;
-            var recent = auditLog.SnapshotRecent(effectiveLimit);
+            var recent = auditLog.SnapshotRecent(effectiveLimit)
+                .Select(static entry => entry.HarnessResult is null ? entry : entry with { HarnessResult = null }).ToArray();
             return Results.Json(recent, CoreJsonContext.Default.IReadOnlyListToolAuditEntry);
         });
 

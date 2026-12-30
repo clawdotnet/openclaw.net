@@ -2655,6 +2655,56 @@ public sealed partial class GatewayAdminEndpointTests
                     item.GetProperty("calls").GetInt64() == 1);
     }
 
+    [Theory]
+    [InlineData("/admin/providers")]
+    [InlineData("/api/integration/providers")]
+    public async Task ProviderUsage_WhenHarnessExposureIsRecorded_ShouldOmitPrivateEvidence(string route)
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true);
+        var usage = harness.Runtime.ProviderUsage;
+        var digest = HarnessCallExposure.Digest("private-skill");
+        usage.RecordTurn(new TurnTokenUsageRecord
+        {
+            SessionId = "private-evidence", ChannelId = "api", ProviderId = "offline",
+            ModelId = "fixture", InputTokens = 42, EstimatedInputTokensByComponent = new(),
+            HarnessExposure = new(HarnessCallExposure.ToolsetDigest([]), [], [digest], null)
+        });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, route);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        using var payload = await ReadJsonAsync(response);
+        var record = Assert.Single(payload.RootElement.GetProperty("recentTurns").EnumerateArray());
+        Assert.Equal(42, record.GetProperty("inputTokens").GetInt64());
+        Assert.False(record.TryGetProperty("harnessExposure", out _));
+        Assert.Contains(digest, Assert.Single(usage.RecentHarnessTurns("private-evidence")).HarnessExposure!.VisibleSkillIds!);
+    }
+
+    [Fact]
+    public async Task ToolAudit_WhenHarnessResultIsRecorded_ShouldOmitPrivateEvidence()
+    {
+        await using var harness = await CreateHarnessAsync(nonLoopbackBind: true,
+            configureServices: static (services, _) => services.AddSingleton(static provider => new ToolAuditLog(null)));
+        var audit = harness.App.Services.GetRequiredService<ToolAuditLog>();
+        audit.Record(new ToolAuditEntry
+        {
+            TimestampUtc = DateTimeOffset.UtcNow, ToolName = "read_file", SessionId = "private-evidence",
+            ChannelId = "api", SenderId = "operator", CorrelationId = "test", DurationMs = 1,
+            Failed = false, TimedOut = false, HarnessResult = new("complete")
+        });
+
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/admin/audit/tools");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", harness.AuthToken);
+        using var response = await harness.Client.SendAsync(request);
+        response.EnsureSuccessStatusCode();
+        using var payload = await ReadJsonAsync(response);
+        var record = Assert.Single(payload.RootElement.EnumerateArray());
+        Assert.Equal("read_file", record.GetProperty("toolName").GetString());
+        Assert.False(record.TryGetProperty("harnessResult", out _));
+        Assert.NotNull(Assert.Single(audit.SnapshotRecent()).HarnessResult);
+    }
+
     [Fact]
     public async Task AdminTrajectoryExport_CanReplayACompleteNativeExchange()
     {

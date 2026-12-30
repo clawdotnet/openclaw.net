@@ -256,6 +256,7 @@ internal sealed class AgentModelExecutor
                 lastException = ex;
                 _accounting.RecordProviderError(_config.Provider, model);
                 _logger?.LogWarning(ex, "[{CorrelationId}] Streaming LLM call failed for model '{Model}'", turnCtx.CorrelationId, model);
+                result.ReportedModelId = null;
                 result.TextDeltas.Clear();
                 result.ToolCalls.Clear();
                 result.InputTokens = 0;
@@ -305,6 +306,7 @@ internal sealed class AgentModelExecutor
 
     private static void CollectStreamingUpdate(ChatResponseUpdate update, AgentStreamCollectResult result)
     {
+        result.ReportedModelId = HarnessCallCapture.ObserveModel(result.ReportedModelId, update.ModelId);
         if (!string.IsNullOrEmpty(update.Text))
             result.TextDeltas.Add(update.Text);
 
