@@ -21,6 +21,7 @@ internal static class HarnessComparisonCommands
 
     internal static async Task<int> RunAsync(string command, string[] args, TextWriter output, TextWriter error)
     {
+        var retention = command == "retention";
         var recovery = command == "recovery-accept";
         var spent = false;
         try
@@ -29,6 +30,7 @@ internal static class HarnessComparisonCommands
             var parsed = CliArgs.Parse(args);
             if (args.Length != 2 * parsed.Options.Count || parsed.Options.Keys.Any(key => command == "comparison-manifest"
                 ? key != "--spec"
+                : retention ? key is not ("--mode" or "--spec" or "--baseline" or "--candidate" or "--budget" or "--output")
                 : key is not ("--spec" or "--baseline" or "--candidate" or "--proposal" or "--signing-key") &&
                     (recall ? key is not ("--slice" or "--worker") :
                         recovery ? key is not ("--mode" or "--output" or "--slice" or "--search-report") :
@@ -51,9 +53,9 @@ internal static class HarnessComparisonCommands
                 return await RecallAsync(command["recall-".Length..], parsed, new(baseline, proposal, spec), output, error);
 
             var mode = parsed.GetOption("--mode") ?? "simulated";
-            if (recovery && (mode != "live" || spec.LiveModel is null))
+            if ((recovery || retention) && (mode != "live" || spec.LiveModel is null))
             {
-                error.WriteLine("Recovery acceptance requires explicit --mode live and a pinned model.");
+                error.WriteLine("Read evaluation requires explicit --mode live and a pinned model.");
                 return 2;
             }
             if (mode is not ("live" or "simulated") || (mode == "live") != (spec.LiveModel is not null))
@@ -66,6 +68,7 @@ internal static class HarnessComparisonCommands
                 throw new InvalidDataException("The output must be a new file in an existing directory.");
             }
 
+            var budget = retention ? Read(parsed.GetOption("--budget"), json.HarnessEvaluationBudget) : null;
             using var signer = parsed.GetOption("--signing-key") is { } path ? ReadKey(path) : null;
             using var provider = spec.LiveModel is null ? null : OpenProvider(spec.LiveModel);
             using var stop = new CancellationTokenSource();
@@ -82,6 +85,12 @@ internal static class HarnessComparisonCommands
             Console.CancelKeyPress += Cancel;
             try
             {
+                if (retention)
+                {
+                    var diagnostic = await RetentionEvaluation.RunAsync(experiment, budget!, provider!, stop.Token);
+                    var result = JsonSerializer.Serialize(diagnostic, json.RetentionReport);
+                    return await WriteAsync(result, diagnostic.Verdict is "retained" or "catalog_regressed" ? 0 : 1);
+                }
                 if (recovery)
                 {
                     var search = Read(parsed.GetOption("--search-report"), StrictJson.HarnessComparisonEnvelope);
@@ -104,25 +113,31 @@ internal static class HarnessComparisonCommands
 
             var report = envelope.Report;
             var payload = JsonSerializer.Serialize(envelope, CoreJsonContext.Default.HarnessComparisonEnvelope);
-            if (destination is not null)
-            {
-                try
-                {
-                    await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                    await using var writer = new StreamWriter(stream);
-                    await writer.WriteLineAsync(payload);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    error.WriteLine("Could not write the output file. The completed report follows on stdout.");
-                    output.WriteLine(payload);
-                    return 2;
-                }
-            }
-            else
-                output.WriteLine(payload);
+            return await WriteAsync(payload, report.Completion == "complete" &&
+                report.Verdict is "improved" or "no_demonstrated_improvement" ? 0 : 1);
 
-            return report.Completion == "complete" && report.Verdict is "improved" or "no_demonstrated_improvement" ? 0 : 1;
+            async Task<int> WriteAsync(string content, int exitCode)
+            {
+                if (destination is not null)
+                {
+                    try
+                    {
+                        await using var stream = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                        await using var writer = new StreamWriter(stream);
+                        await writer.WriteLineAsync(content);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        error.WriteLine("Could not write the output file. The completed report follows on stdout.");
+                        output.WriteLine(content);
+                        return 2;
+                    }
+                }
+                else
+                    output.WriteLine(content);
+
+                return exitCode;
+            }
         }
         catch (OperationCanceledException)
         {

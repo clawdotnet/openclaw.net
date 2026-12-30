@@ -31,7 +31,7 @@ internal sealed class HarnessRunBudget(HarnessEvaluationBudget limits)
 
 /// <summary>One arm, one session. No scenario labels, predictions or oracle values enter the provider.</summary>
 internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFixture input, bool invariant,
-    TrajectoryReplay? replay, HarnessEvaluationModel? model, IChatClient? provider, RecoveryTrial? recovery = null) : IChatClient
+    TrajectoryReplay? replay, HarnessEvaluationModel? model, IChatClient? provider, HarnessReadTrial? trial = null) : IChatClient
 {
     public int Requests { get; private set; }
     public long InputTokens { get; private set; }
@@ -56,7 +56,7 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
 
         // Bound live admission conservatively by UTF-8 bytes plus framing, tools and maximum generation.
         var bytes = MessageBytes(history);
-        budget.Admit(model is null ? (bytes + 3) / 4 : bytes + Reservation(model));
+        budget.Admit(model is null ? (bytes + 3) / 4 : bytes + Reservation(model) + (trial?.CheckCatalog(options) ?? 0));
         Requests++;
 
         if (model is not null)
@@ -70,7 +70,7 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
             InputTokens += usage.InputTokenCount.Value;
             OutputTokens += usage.OutputTokenCount.Value;
             budget.Charge(Math.Max(usage.TotalTokenCount ?? 0, usage.InputTokenCount.Value + usage.OutputTokenCount.Value));
-            recovery?.CheckResponse(response, model.Name);
+            trial?.CheckResponse(response, model.Name);
             MissingUsage = false;
             if (previous is not null && previous != ActualModel)
                 throw new InvalidDataException("Provider changed model during the turn.");

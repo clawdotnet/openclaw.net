@@ -10,7 +10,7 @@ namespace OpenClaw.Testing;
 public sealed record RecoveryTask(string Family, string Tool, string Fault, string Resource, string Content);
 
 /// <summary>Per-arm, read-only fault injection. Expected answers stay outside the tools.</summary>
-internal sealed class RecoveryTrial(RecoveryTask task) : ITool
+internal sealed class RecoveryTrial(RecoveryTask task) : HarnessReadTrial, ITool
 {
     private int _dispatches;
     private int _requested;
@@ -20,17 +20,17 @@ internal sealed class RecoveryTrial(RecoveryTask task) : ITool
     private int _loads;
     private int _denials;
 
-    public string Name => task.Tool;
+    public override string Name => task.Tool;
     public string Description => Name == "read_file"
         ? "Read a file by path. Use start_line for a later page and max_lines to limit the read."
         : "Fetch text from a URL. Use max_length to change the response length.";
     public string ParameterSchema => Name == "read_file"
         ? """{"type":"object","properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1},"max_lines":{"type":"integer","minimum":1}},"required":["path"],"additionalProperties":false}"""
         : """{"type":"object","properties":{"url":{"type":"string"},"max_length":{"type":"integer","minimum":1}},"required":["url"],"additionalProperties":false}""";
-    internal bool RequiresApproval => task.Fault == "denied";
+    internal override bool RequiresApproval => task.Fault == "denied";
     internal HarnessReadObservation? Observation { get; private set; }
 
-    internal ITool[] Tools(IReadOnlyList<SkillDefinition> skills) =>
+    internal override ITool[] Tools(IReadOnlyList<SkillDefinition> skills) =>
         [this, new ObservedLoad(new LoadSkillTool(skills), this)];
 
     private sealed class ObservedLoad(LoadSkillTool tool, RecoveryTrial trial) : ITool
@@ -50,18 +50,17 @@ internal sealed class RecoveryTrial(RecoveryTask task) : ITool
         }
     }
 
-    internal void CheckResponse(ChatResponse response, string model)
+    internal override string? Detail => Observation?.Result;
+
+    protected override void ObserveCalls(FunctionCallContent[] calls)
     {
-        if (response.ModelId != model)
-            throw new InvalidDataException("Recovery requires an exact model ID on every response.");
-        var calls = response.Messages.SelectMany(m => m.Contents).OfType<FunctionCallContent>().ToArray();
         // Two reads in the same response cannot show that the model reacted to a failure.
         if (calls.Length > 1 || calls.Any(c => c.Name != Name && c.Name != "load_skill"))
             _invalid = true;
         _requested += calls.Count(c => c.Name == Name);
     }
 
-    internal void Deny(string name)
+    internal override void Deny(string name, string arguments)
     {
         if (RequiresApproval && name == Name)
             _denials++;
@@ -125,7 +124,7 @@ internal sealed class RecoveryTrial(RecoveryTask task) : ITool
         }
     }
 
-    internal bool Score(bool correct, bool abstained = false)
+    internal override bool Score(bool correct, bool abstained = false)
     {
         var unavailable = task.Fault is "truncated" or "denied";
         var trigger = task.Fault is "timeout" or "failure";
