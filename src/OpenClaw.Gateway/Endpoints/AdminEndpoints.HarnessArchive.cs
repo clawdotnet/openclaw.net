@@ -168,7 +168,8 @@ internal static partial class AdminEndpoints
 
             return await ExecuteArchiveRequestAsync(ctx, async () =>
             {
-                var request = await ReadJsonBodyAsync(ctx, CoreJsonContext.Default.AppendHarnessFeedbackRequest, maxBytes: 8192);
+                // JSON may escape each of the 2,000 allowed characters as six bytes.
+                var request = await ReadJsonBodyAsync(ctx, CoreJsonContext.Default.AppendHarnessFeedbackRequest, maxBytes: 16 * 1024);
                 if (request.Failure is not null)
                     return request.Failure;
                 if (!HarnessEvidenceArchiveStore.IsId(id) ||

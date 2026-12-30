@@ -435,6 +435,7 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         Assert.False(evidence.CancellationObserved);
         Assert.True(evidence.ModelTimeMs >= 0);
         Assert.True(evidence.ElapsedMs >= evidence.ModelTimeMs);
+        Assert.False(evidence.HasUnauditedToolDispatch);
         Assert.Equal([1, 2], _usage.RecentTurns(session.Id).Select(entry => entry.HarnessCallOrdinal!.Value).Order());
         Assert.All(_usage.RecentHarnessTurns(session.Id), record =>
         {
@@ -445,6 +446,60 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
             Assert.Equal(HarnessCallExposure.Digest(new TestTool("initial").ParameterSchema), tool.ParametersSha256);
             Assert.Equal(HarnessCallExposure.Digest("reported-model"), exposure.ReportedModelSha256);
         });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunStreaming_WhenEvidenceCaptureEnabled_ShouldRecordModelTime(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var runtime = CreateRuntime(services, new Provider(), maf, enabled: true, evidence: true);
+        var session = NewSession();
+
+        await foreach (var _ in runtime.RunStreamingAsync(session, "stream it", Ct)) { }
+
+        var evidence = Assert.IsType<HarnessEvidenceCounts>(Assert.Single(session.HarnessTurnAttributions!).Evidence);
+        Assert.Equal(1, evidence.Usage);
+        Assert.InRange(Assert.IsType<double>(evidence.ModelTimeMs), 0, evidence.ElapsedMs);
+        Assert.Equal(6, session.GetTotalTokens());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenMetaToolStepTimesOutAfterDispatch_ShouldRecordTheUnauditedDispatch(bool maf)
+    {
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var skill = new SkillDefinition
+        {
+            Name = "timeout-flow",
+            Description = "Test a tool step that times out",
+            Instructions = "Use the slow step.",
+            Location = "/skills/timeout-flow",
+            Kind = SkillKind.Meta,
+            Composition = new MetaSkillComposition
+            {
+                Steps = [new MetaSkillStepDefinition { Id = "slow", Kind = "tool_call", Tool = "hanging_tool", TimeoutSeconds = 1 }]
+            }
+        };
+        var provider = new Provider
+        {
+            RequestTool = true,
+            ToolName = "meta_invoke",
+            Arguments = new Dictionary<string, object?> { ["skill"] = skill.Name, ["input"] = "run it" }
+        };
+        var hanging = new HangingTool();
+        var runtime = CreateRuntime(services, provider, maf, enabled: true, evidence: true,
+            tools: [new MetaInvokeTool(() => [skill]), hanging], initialSkills: [skill]);
+        var session = NewSession();
+
+        await runtime.RunAsync(session, "run the flow", Ct);
+
+        Assert.True(hanging.Started);
+        var child = Assert.Single(session.HarnessTurnAttributions!, record => record.Kind == "meta");
+        Assert.Equal(0, child.Evidence!.ToolAudits);
+        Assert.True(child.Evidence.HasUnauditedToolDispatch);
     }
 
     [Theory]
@@ -662,6 +717,21 @@ public sealed class HarnessIdentityRuntimeTests : IDisposable
         public string Description => label + " declaration";
         public string ParameterSchema => """{"type":"object","properties":{}}""";
         public ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct) => ValueTask.FromResult(label + " result");
+    }
+
+    private sealed class HangingTool : ITool
+    {
+        public string Name => "hanging_tool";
+        public string Description => "Waits until cancelled.";
+        public string ParameterSchema => """{"type":"object","properties":{}}""";
+        public bool Started { get; private set; }
+
+        public async ValueTask<string> ExecuteAsync(string argumentsJson, CancellationToken ct)
+        {
+            Started = true;
+            await Task.Delay(Timeout.Infinite, ct);
+            return "unreachable";
+        }
     }
 
     private sealed class Provider : ILlmExecutionService
