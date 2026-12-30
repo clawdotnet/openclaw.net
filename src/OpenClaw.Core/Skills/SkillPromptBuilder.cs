@@ -108,6 +108,10 @@ public static class SkillPromptBuilder
     /// the required <c>{skills}</c> placeholder.
     /// </exception>
     public static string BuildIndex(IReadOnlyList<SkillDefinition> skills, string? template = null)
+        => BuildIndex(skills, template, includePaths: true);
+
+    /// <summary>Builds the skill index with optional omission of filesystem locations.</summary>
+    public static string BuildIndex(IReadOnlyList<SkillDefinition> skills, string? template, bool includePaths)
     {
         var modelSkills = skills
             .Where(s => !s.DisableModelInvocation)
@@ -121,7 +125,7 @@ public static class SkillPromptBuilder
         var entries = new StringBuilder();
         foreach (var skill in modelSkills)
         {
-            AppendSkillEntry(entries, skill);
+            AppendSkillEntry(entries, skill, includePaths);
         }
         // Trim trailing newline produced by AppendSkillEntry so the placeholder
         // substitution does not introduce a stray blank line before the closing tag.
@@ -194,7 +198,7 @@ public static class SkillPromptBuilder
         return body.TrimEnd() + "\n\n" + patch + "\n";
     }
 
-    private static void AppendSkillEntry(StringBuilder sb, SkillDefinition skill)
+    private static void AppendSkillEntry(StringBuilder sb, SkillDefinition skill, bool includePaths = true)
     {
         sb.AppendLine("<skill>");
         sb.Append("  <name>");
@@ -206,9 +210,12 @@ public static class SkillPromptBuilder
         sb.Append("  <description>");
         sb.Append(XmlEscape(skill.Description));
         sb.AppendLine("</description>");
-        sb.Append("  <location>");
-        sb.Append(XmlEscape(skill.Location));
-        sb.AppendLine("</location>");
+        if (includePaths)
+        {
+            sb.Append("  <location>");
+            sb.Append(XmlEscape(skill.Location));
+            sb.AppendLine("</location>");
+        }
 
         if (skill.MetaPriority is not null)
         {
@@ -236,8 +243,11 @@ public static class SkillPromptBuilder
             {
                 sb.Append("    <resource kind=\"");
                 sb.Append(resource.Kind == SkillResourceKind.Reference ? "reference" : "script");
-                sb.Append("\" path=\"");
-                sb.Append(XmlEscape(resource.RelativePath));
+                if (includePaths)
+                {
+                    sb.Append("\" path=\"");
+                    sb.Append(XmlEscape(resource.RelativePath));
+                }
                 sb.AppendLine("\" />");
             }
             sb.AppendLine("  </resources>");

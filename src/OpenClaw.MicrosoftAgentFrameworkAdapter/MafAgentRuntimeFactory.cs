@@ -165,6 +165,7 @@ public sealed class MafAgentRuntimeFactory : IAgentRuntimeFactory
             ToolGovernance = context.ToolGovernance,
             ToolUsageTracker = context.ToolUsageTracker,
             TurnTokenUsageObserver = context.TurnTokenUsageObserver,
+            HarnessSnapshotSink = context.HarnessSnapshotSink,
             IsContractTokenBudgetExceeded = context.IsContractTokenBudgetExceeded,
             IsContractRuntimeBudgetExceeded = context.IsContractRuntimeBudgetExceeded,
             RecordContractTurnUsage = context.RecordContractTurnUsage,

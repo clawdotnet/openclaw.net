@@ -15,6 +15,8 @@ Choose the **session ID as it appears in the export** and the user prompt's `tur
 
 The sample creates isolated temporary memory, uses only recorded provider/tool adapters, and removes its temporary memory afterward. It does not connect to model providers or register real tools. The existing `openclaw test run` command keeps its existing behavior; this sample and the SDK API explicitly select real-runtime replay.
 
+An authenticated operator can add the optional `harnessSnapshotId` field to the version 1 export with `includeHarnessIdentity=true` on `/admin/trajectory/export`. Anonymized exports omit the field. Replay import ignores it, and automatic regression captures keep the same fixture identity. See [Harness snapshot identity](../HARNESS_IDENTITY.md) for attribution limits.
+
 ## Import, inspect, and store a fixture
 
 ```csharp

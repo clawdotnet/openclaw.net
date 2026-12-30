@@ -8,6 +8,8 @@ public sealed class LearningConfig
     public int AutomationProposalThreshold { get; set; } = 3;
     public int MaxDraftChars { get; set; } = 4_000;
     public bool HarnessEvolutionEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HarnessIdentityEnabled { get; set; }
     public int HarnessEvolutionProposalThreshold { get; set; } = 3;
     public int HarnessEvolutionLookbackHours { get; set; } = 24;
 }
