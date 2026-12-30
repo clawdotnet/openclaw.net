@@ -13,7 +13,7 @@ namespace OpenClaw.Tests;
 
 public sealed class HarnessEvidenceArchiveTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "openclaw-evidence-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "openclaw-evidence-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly string TurnId = new('a', 32);
     private static readonly string InvocationId = new('b', 32);
@@ -249,6 +249,68 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Theory]
+    [InlineData("{\"user\":\"visible\",\"password\":\"private-example\",\n[2 more lines]", "visible", "[2 more lines]")]
+    [InlineData("\"visible\",\n  \"client_secret\" : \"private-example\",\n  \"port\": 80", "visible", "\"port\": 80")]
+    [InlineData("{\"user\":\"visible\",\"Api-Key\":\"private-exam", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"pass\\u0077ord\":\"private-1\",\n[more lines]", "visible", "user")]
+    [InlineData("[{\"\\u0074oken\":\"private-2", "[REDACTED]", "[{")]
+    [InlineData("{\"user\":\"visible\",\"token\":\"private-\\\"example\\", "visible", "user")]
+    [InlineData("{\"password\":\"private-1\"}\n{\"password\":\"private-2\",\"user\":\"visible\"}", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"cookie\":[\"private-1\",{\"a\":\"private-2\"},", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"token\":private-5,\"port\":80", "visible", "\"port\":80")]
+    [InlineData("[exit 0] visible \"token\" count: 4", "visible", "[exit 0] visible \"token\" count: 4")]
+    [InlineData("{\"user\":\"visible\",\"\\u0061\\u0075\\u0074\\u0068\\u006f\\u0072\\u0069\\u007a\\u0061\\u0074\\u0069\\u006f\\u006e\":\"private-1\",\n[more lines]", "visible", "[more lines]")]
+    public void RedactPayload_WhenJsonIsPartial_ShouldMaskSensitiveFieldsAndKeepTheRest(string payload, string kept, string alsoKept)
+    {
+        var redacted = TrajectorySanitizer.RedactPayload(payload, new NoopRedactionPipeline());
+
+        Assert.DoesNotContain("private-", redacted);
+        Assert.Contains(kept, redacted);
+        Assert.Contains(alsoKept, redacted);
+    }
+
+    [Theory]
+    [InlineData("{\"user\":\"visible\",\"password\":\"private-1\",\"port\":80}", "\"port\":80")]
+    [InlineData("visible {\"client_secret\": \"private-\\\"1\"} then \"port\": 80", "\"port\": 80")]
+    [InlineData("{\n  \"user\": \"visible\",\n  \"token\":\n    \"private-1\"\n}", "visible")]
+    [InlineData("[1,  2] visible", "[1,  2] visible")]
+    [InlineData("C:\\visible\\token: \"kept\"", "C:\\visible\\token: \"kept\"")]
+    public void RedactPayload_WhenStringHoldsJson_ShouldMaskItAtEveryNestingLevel(string content, string alsoKept)
+    {
+        static string Wrap(string text, System.Text.Encodings.Web.JavaScriptEncoder encoder) =>
+            "{\"content\":" + JsonSerializer.Serialize(text, new JsonSerializerOptions { Encoder = encoder }) + "}";
+        // The default encoder writes quotes as \\u0022; the relaxed encoder writes them as \\".
+        foreach (var encoder in new[] { System.Text.Encodings.Web.JavaScriptEncoder.Default, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
+        {
+            var once = Wrap(content, encoder);
+            var twice = Wrap(once, encoder);
+            using var redacted = JsonDocument.Parse(TrajectorySanitizer.RedactPayload(once, new NoopRedactionPipeline()));
+            var kept = redacted.RootElement.GetProperty("content").GetString()!;
+            Assert.DoesNotContain("private-", kept);
+            Assert.Contains("visible", kept);
+            Assert.Contains(alsoKept, kept);
+
+            foreach (var payload in new[] { twice, once[..^2], twice[..^4], once[..^2] + "\nvisible \"port\": 80" })
+            {
+                var partial = TrajectorySanitizer.RedactPayload(payload, new NoopRedactionPipeline());
+                Assert.DoesNotContain("private-", partial);
+                Assert.Contains("visible", partial);
+            }
+            Assert.EndsWith("\nnext \"port\": 80",
+                TrajectorySanitizer.RedactPayload(once[..^2] + "\nnext \"port\": 80", new NoopRedactionPipeline()));
+        }
+    }
+
+    [Fact]
+    public void RedactPayload_WhenPartialJsonIsHeavilyEscaped_ShouldFinishQuickly()
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var unit in new[] { "\\\"", "\\u0061", "\\", "\"a", "\"\\u0061" })
+            TrajectorySanitizer.RedactPayload("{" + string.Concat(Enumerable.Repeat(unit, 1_000_000 / unit.Length)), new NoopRedactionPipeline());
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(20), $"Took {started.Elapsed}.");
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CaptureAsync_WhenTurnDelegated_ShouldReportDelegatedRunGap(bool delegated)
@@ -272,7 +334,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Fact]
-    public async Task CaptureAsync_WhenMetaStepResumedOrRanAnUnauditedScript_ShouldReportBothGaps()
+    public async Task CaptureAsync_WhenMetaStepResumedOrRanUnauditedWork_ShouldReportEachGap()
     {
         using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
         using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
@@ -282,6 +344,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         var session = new Session { Id = "session", ChannelId = "test", SenderId = "operator" };
         var context = new TurnContext { HarnessEvidenceEnabled = true };
         context.MarkUnauditedHarnessSkillExecution();
+        context.BeginHarnessToolDispatch();
         session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
         {
             TurnId = TurnId, Kind = "meta", Status = HarnessTurnAttributionStatuses.Stable,
@@ -296,6 +359,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.False(manifest.EvidenceComplete);
         Assert.Contains("prior_checkpoint_exchange_required:" + TurnId, manifest.Gaps);
         Assert.Contains("skill_execution_not_audited:" + TurnId, manifest.Gaps);
+        Assert.Contains("tool_dispatch_not_audited:" + TurnId, manifest.Gaps);
     }
 
     [Fact]
