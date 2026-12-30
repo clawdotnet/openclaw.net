@@ -23,6 +23,11 @@ internal sealed class RecallSandbox : IDisposable
         (deny network*)
         """;
 
+    // Admitted inputs must fit, because an oversize response would waste a reserved holdout. The validated limits
+    // allow about 100,000 memory, 262,000 history and 36,000 prompt and tool characters. Memory is returned up to
+    // three times and the rest twice, and JSON can escape each character as six: about 5.5 million in total.
+    internal const int MaxResponseChars = 8 * 1024 * 1024;
+
     private readonly DirectoryInfo _root;
     private readonly string _app;
     private readonly string _marker;
@@ -128,13 +133,18 @@ internal sealed class RecallSandbox : IDisposable
         }
     }
 
-    private static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken ct)
+    internal static async Task<string> ReadBoundedAsync(StreamReader reader, CancellationToken ct)
     {
-        var buffer = new char[1024 * 1024];
-        var count = await reader.ReadBlockAsync(buffer.AsMemory(), ct);
-        if (count == buffer.Length)
-            throw new InvalidDataException("Oversize worker response.");
-        return new string(buffer, 0, count);
+        var output = new StringBuilder();
+        var buffer = new char[64 * 1024];
+        int count;
+        while ((count = await reader.ReadAsync(buffer.AsMemory(), ct)) > 0)
+        {
+            if (output.Length + count > MaxResponseChars)
+                throw new InvalidDataException("Oversize worker response.");
+            output.Append(buffer, 0, count);
+        }
+        return output.ToString();
     }
 
     private static void Add(ProcessStartInfo info, params string[] args)
@@ -150,7 +160,10 @@ internal sealed class RecallSandbox : IDisposable
             if (!process.HasExited)
                 process.Kill(entireProcessTree: true);
         }
-        catch (InvalidOperationException) { }
+        catch (InvalidOperationException)
+        {
+            // The worker exited between the check and the kill.
+        }
     }
 
     public void Dispose() => _root.Delete(true);

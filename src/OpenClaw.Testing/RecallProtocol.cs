@@ -56,6 +56,13 @@ internal static class RecallProtocol
         if (requireEligibleHoldout && holdout.Scenarios.Length < 8)
             throw new InvalidDataException("The holdout needs at least eight independent recall families.");
 
+        // FileMemoryStore names files by the Base64 of the key, so on a case-insensitive disk
+        // different keys can overwrite each other and leave the worker with an incomplete corpus.
+        if (requireEligibleHoldout && search.Scenarios.Concat(holdout.Scenarios).Any(s =>
+            s.Input.Notes.DistinctBy(n => Convert.ToBase64String(Encoding.UTF8.GetBytes(n.Key)), StringComparer.OrdinalIgnoreCase)
+                .Count() != s.Input.Notes.Length))
+            throw new InvalidDataException("Two note keys share a file name on a case-insensitive disk. Rename one.");
+
         var prompts = new List<HashSet<string>>();
         var families = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var spec in new[] { search, holdout })

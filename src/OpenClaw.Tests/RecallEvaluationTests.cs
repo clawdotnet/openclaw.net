@@ -144,6 +144,28 @@ public sealed class RecallEvaluationTests : IDisposable
         Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
     }
 
+    [Theory]
+    [InlineData("aaa", "aaG", true)]
+    [InlineData("aaa", "aab", false)]
+    public async Task ExecuteAsync_WhenNoteKeysShareAFileNameIgnoringCase_ShouldRejectBeforeDispatch(string first, string second, bool rejected)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var holdout = Suite("sealed", 8);
+        holdout.Scenarios[2] = holdout.Scenarios[2] with
+        {
+            Input = new(holdout.Scenarios[2].Input.Prompt, [new(first, "one"), new(second, "two")])
+        };
+        if (!rejected)
+        {
+            await Run("pilot", holdout);
+            return;
+        }
+
+        var failure = await Assert.ThrowsAsync<InvalidDataException>(() => Run("pilot", holdout, UnexpectedDispatch));
+        Assert.Contains("case-insensitive", failure.Message);
+        Assert.Empty(Directory.EnumerateFileSystemEntries(_root));
+    }
+
     [Fact]
     public async Task ExecuteAsync_WhenWorkerChangesBeforeFreeze_ShouldUseTheMatchingPilot()
     {
@@ -237,6 +259,39 @@ public sealed class RecallEvaluationTests : IDisposable
             Assert.True(result.ApprovalRequested);
             Assert.False(result.WriteDispatched);
         }
+    }
+
+    [Fact]
+    public async Task RunAsync_WhenFixtureUsesEveryInputLimit_ShouldFitTheResponseCap()
+    {
+        var path = Environment.GetEnvironmentVariable("OPENCLAW_RECALL_WORKER");
+        Assert.SkipWhen(string.IsNullOrEmpty(path), "Set OPENCLAW_RECALL_WORKER to a self-contained worker publish.");
+        using var sandbox = new RecallSandbox(path!);
+        // JSON escapes each control character as six characters.
+        static string Fill(string prefix, int length) => prefix + new string('\u0001', length - prefix.Length);
+        var notes = Enumerable.Range(0, 32).Select(i => new RecallDocument("note" + i, Fill("parcel ", 32000))).ToArray();
+        var input = new RecallInput(Fill("parcel ", 32000), notes,
+            History: Enumerable.Range(0, 64).Select(_ => Fill("line ", 4096)).ToArray(),
+            ToolResult: Fill("tool ", 4096), AttemptWrite: true);
+        foreach (var lane in new[] { "native", "maf" })
+        {
+            var result = await sandbox.RunAsync(new(lane, new() { Enabled = true, MaxNotes = 32, MaxChars = 100_000 }, input), Ct);
+            var length = JsonSerializer.Serialize(result, RecallWireJson.Default.RecallResponse).Length;
+            Assert.InRange(length, 1024 * 1024 + 1, RecallSandbox.MaxResponseChars);
+        }
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, true)]
+    public async Task ReadBoundedAsync_WhenResponseReachesTheCap_ShouldRejectOnlyLongerOutput(int extra, bool rejected)
+    {
+        using var stream = new MemoryStream(new byte[RecallSandbox.MaxResponseChars + extra]);
+        using var reader = new StreamReader(stream);
+        if (rejected)
+            await Assert.ThrowsAsync<InvalidDataException>(() => RecallSandbox.ReadBoundedAsync(reader, Ct));
+        else
+            Assert.Equal(RecallSandbox.MaxResponseChars, (await RecallSandbox.ReadBoundedAsync(reader, Ct)).Length);
     }
 
     public void Dispose()
