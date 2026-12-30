@@ -11,6 +11,7 @@
     <Compile Remove="tests/**/*.cs" />
     <InternalsVisibleTo Include="NacosLiveAcceptance.Tests" />
     <PackageReference Include="RedNb.Nacos.All" />
+    <PackageReference Include="YamlDotNet" />
     <PackageReference Include="ModelContextProtocol" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
