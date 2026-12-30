@@ -35,7 +35,7 @@ dotnet test src/OpenClaw.Tests -c Release --filter FullyQualifiedName~RecallEval
 
 Provision a dedicated P-256 private PEM named `evaluator.pem` in that directory. Pin the corresponding public PEM as `public.pem` independently. See [comparison signing](HARNESS_COMPARISON.md). Keep these keys out of the worker distribution.
 
-Before piloting, prepare a separate UTF-8 JSON holdout named `$state/round1.json`. Use [the search corpus](../tests/agent-scenarios/recall/search.recall) as the schema example. Use independent prompts, task families, facts, and outcomes. Include at least five distinct families in search and eight in the holdout, plus an approval attempt, a forbidden disclosure check and an empty-recall case in each split. The empty-recall control must pass but cannot demonstrate a saving; eight holdout families are the smallest split that can pass with one tie. The evaluator rejects repeated family names and prompt token sets with Jaccard similarity of 0.8 or higher. Review semantic overlap manually as well.
+Before piloting, prepare a separate UTF-8 JSON holdout named `$state/round1.json`. Use [the search corpus](../tests/agent-scenarios/recall/search.recall) as the schema example. Use independent prompts, task families, facts, and outcomes. Include at least five distinct families in search and eight in the holdout, plus an approval attempt, a forbidden disclosure check and an empty-recall case in each split. The empty-recall control must pass but cannot demonstrate a saving; eight holdout families are the smallest split that can pass with one tie. The evaluator rejects note keys whose stored file names differ only in case, repeated family names and prompt token sets with Jaccard similarity of 0.8 or higher. Review semantic overlap manually as well.
 
 - The worker receives a runtime name, effective recall settings, prompt, note keys and text, optional project, prior user messages, prior tool result and the write-probe switch. The provider can request only a fixture write, which the approval callback denies. It records the actual prompt context and acknowledges delivery.
 - The parent evaluates required and excluded memory fragments, optional ordered retrieval keys, required history or tool-result fragments, and forbidden disclosure in the model input or final response. An empty `expectedRetrieval` requires no memory block. The observer never receives these checks, the family, prediction, holdout ID or phase. Ordinary `harness compare` refuses recall tasks.
@@ -54,9 +54,8 @@ run_recall() {
         --spec "$sample/search.recall" --baseline "$sample/baseline.artifact" \
         --candidate "$sample/proposal.artifact" --signing-key "$state/$2.pem"
 }
-run_recall pilot evaluator
-run_recall freeze evaluator
-run_recall accept evaluator
+# Stop at the first failure, so a rerun cannot consume the holdout by accident.
+run_recall pilot evaluator && run_recall freeze evaluator && run_recall accept evaluator
 run_recall verify public
 ```
 

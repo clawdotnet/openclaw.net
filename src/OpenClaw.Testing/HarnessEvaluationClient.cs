@@ -55,7 +55,7 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
         }
 
         // Bound live admission conservatively by UTF-8 bytes plus framing, tools and maximum generation.
-        var bytes = history.Sum(message => (long)Encoding.UTF8.GetByteCount(message.Text) + 32 +
+        var bytes = history.Sum(message => CountGeneratedBytes(message) + 32 +
             message.Contents.OfType<FunctionResultContent>().Sum(result => Encoding.UTF8.GetByteCount(result.Result?.ToString() ?? "")));
         budget.Admit(model is null ? (bytes + 3) / 4 : bytes + 4096 + model.MaxOutputTokens);
         Requests++;
@@ -79,12 +79,18 @@ internal sealed class HarnessEvaluationClient(HarnessRunBudget budget, HarnessFi
 
         var result = replay is null ? Simulate(history) : await replay.GetResponseAsync(history, options, cancellationToken);
         var inputCount = (bytes + 3) / 4;
-        var outputCount = (Encoding.UTF8.GetByteCount(result.Text) + 3) / 4;
+        var outputCount = (result.Messages.Sum(CountGeneratedBytes) + 3) / 4;
         InputTokens += inputCount;
         OutputTokens += outputCount;
         budget.Charge(inputCount + outputCount);
         return result;
     }
+
+    // ChatMessage.Text omits tool calls, which providers count as generated and resent tokens.
+    private static long CountGeneratedBytes(ChatMessage message) => Encoding.UTF8.GetByteCount(message.Text) +
+        message.Contents.OfType<FunctionCallContent>().Sum(call => (long)Encoding.UTF8.GetByteCount(call.Name) +
+            (call.Arguments?.Sum(argument => (long)Encoding.UTF8.GetByteCount(argument.Key) +
+                Encoding.UTF8.GetByteCount(argument.Value?.ToString() ?? "")) ?? 0));
 
     private static string[] GetCompleteRecallKeys(string recall, HarnessNote[] notes)
     {
