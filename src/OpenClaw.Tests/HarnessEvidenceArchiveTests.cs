@@ -128,6 +128,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     [InlineData("{\"user\":\"visible\",\"cookie\":[\"private-1\",{\"a\":\"private-2\"},", "visible", "user")]
     [InlineData("{\"user\":\"visible\",\"token\":private-5,\"port\":80", "visible", "\"port\":80")]
     [InlineData("[exit 0] visible \"token\" count: 4", "visible", "[exit 0] visible \"token\" count: 4")]
+    [InlineData("{\"user\":\"visible\",\"\\u0061\\u0075\\u0074\\u0068\\u006f\\u0072\\u0069\\u007a\\u0061\\u0074\\u0069\\u006f\\u006e\":\"private-1\",\n[more lines]", "visible", "[more lines]")]
     public void RedactPayload_WhenJsonIsPartial_ShouldMaskSensitiveFieldsAndKeepTheRest(string payload, string kept, string alsoKept)
     {
         var redacted = TrajectorySanitizer.RedactPayload(payload, new NoopRedactionPipeline());
@@ -135,6 +136,47 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.DoesNotContain("private-", redacted);
         Assert.Contains(kept, redacted);
         Assert.Contains(alsoKept, redacted);
+    }
+
+    [Theory]
+    [InlineData("{\"user\":\"visible\",\"password\":\"private-1\",\"port\":80}", "\"port\":80")]
+    [InlineData("visible {\"client_secret\": \"private-\\\"1\"} then \"port\": 80", "\"port\": 80")]
+    [InlineData("{\n  \"user\": \"visible\",\n  \"token\":\n    \"private-1\"\n}", "visible")]
+    [InlineData("[1,  2] visible", "[1,  2] visible")]
+    [InlineData("C:\\visible\\token: \"kept\"", "C:\\visible\\token: \"kept\"")]
+    public void RedactPayload_WhenStringHoldsJson_ShouldMaskItAtEveryNestingLevel(string content, string alsoKept)
+    {
+        static string Wrap(string text, System.Text.Encodings.Web.JavaScriptEncoder encoder) =>
+            "{\"content\":" + JsonSerializer.Serialize(text, new JsonSerializerOptions { Encoder = encoder }) + "}";
+        // The default encoder writes quotes as \\u0022; the relaxed encoder writes them as \\".
+        foreach (var encoder in new[] { System.Text.Encodings.Web.JavaScriptEncoder.Default, System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping })
+        {
+            var once = Wrap(content, encoder);
+            var twice = Wrap(once, encoder);
+            using var redacted = JsonDocument.Parse(TrajectorySanitizer.RedactPayload(once, new NoopRedactionPipeline()));
+            var kept = redacted.RootElement.GetProperty("content").GetString()!;
+            Assert.DoesNotContain("private-", kept);
+            Assert.Contains("visible", kept);
+            Assert.Contains(alsoKept, kept);
+
+            foreach (var payload in new[] { twice, once[..^2], twice[..^4], once[..^2] + "\nvisible \"port\": 80" })
+            {
+                var partial = TrajectorySanitizer.RedactPayload(payload, new NoopRedactionPipeline());
+                Assert.DoesNotContain("private-", partial);
+                Assert.Contains("visible", partial);
+            }
+            Assert.EndsWith("\nnext \"port\": 80",
+                TrajectorySanitizer.RedactPayload(once[..^2] + "\nnext \"port\": 80", new NoopRedactionPipeline()));
+        }
+    }
+
+    [Fact]
+    public void RedactPayload_WhenPartialJsonIsHeavilyEscaped_ShouldFinishQuickly()
+    {
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        foreach (var unit in new[] { "\\\"", "\\u0061", "\\", "\"a", "\"\\u0061" })
+            TrajectorySanitizer.RedactPayload("{" + string.Concat(Enumerable.Repeat(unit, 1_000_000 / unit.Length)), new NoopRedactionPipeline());
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(20), $"Took {started.Elapsed}.");
     }
 
     [Theory]

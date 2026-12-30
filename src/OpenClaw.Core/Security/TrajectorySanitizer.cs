@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -5,13 +6,19 @@ namespace OpenClaw.Core.Security;
 
 public static class TrajectorySanitizer
 {
+    private const string Mask = "\"[REDACTED]\"";
+
     private static readonly Regex JsonFieldRegex = new(
-        @"(?<key>""(?:[^""\\]|\\[\s\S]){1,64}"")\s*:\s*",
+        @"(?<key>""(?>[^""\\]|\\u[0-9a-fA-F]{4}|\\[\s\S]){1,64}"")\s*:\s*",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     // An unterminated string or scalar runs to the end of the text.
     private static readonly Regex JsonScalarRegex = new(
         @"\G(?:""(?:[^""\\]|\\[\s\S])*(?:""|\\?\z)|[^\s,}\]]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    private static readonly Regex JsonEscapeRegex = new(
+        @"\\+(?:u(?<hex>[0-9a-fA-F]{4})|(?<char>[^\\]))",
         RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public static string RedactPayload(string text, IRedactionPipeline pipeline)
@@ -26,11 +33,45 @@ public static class TrajectorySanitizer
             using (var writer = new Utf8JsonWriter(stream)) WriteRedactedJson(writer, json.RootElement, pipeline);
             return Encoding.UTF8.GetString(stream.ToArray());
         }
-        catch (JsonException) { return Redact(MaskPartialJson(text), pipeline); }
+        catch (JsonException) { return Redact(MaskJsonText(text), pipeline); }
     }
 
-    /// <summary>Masks sensitive fields in text that holds JSON but does not parse, such as a truncated tool result.</summary>
-    private static string MaskPartialJson(string text)
+    /// <summary>Masks sensitive fields in text that holds JSON, such as a truncated tool result or a file written by a tool.</summary>
+    private static string MaskJsonText(string text)
+    {
+        text = MaskFields(text);
+        if (!text.Contains('\\'))
+            return text;
+
+        // JSON inside a JSON string has escaped quotes. A JSON string cannot span lines, so check each line alone.
+        var lines = text.Split('\n');
+        for (var i = 0; i < lines.Length; i++)
+            lines[i] = MaskEncodedFields(lines[i]);
+        return string.Join('\n', lines);
+    }
+
+    private static string MaskEncodedFields(string line)
+    {
+        // Each pass removes the escapes that the previous one exposed. Real payloads need one or two.
+        var decoded = line;
+        for (var pass = 0; pass < 8 && decoded.Contains('\\'); pass++)
+            decoded = JsonEscapeRegex.Replace(decoded, static match => match.Groups["hex"] is { Success: true } hex
+                ? ((char)int.Parse(hex.ValueSpan, NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString()
+                : match.Groups["char"].Value is "n" or "r" or "t" ? " " : match.Groups["char"].Value);
+        decoded = decoded.Replace("\\", "").Replace('\n', ' ');
+
+        for (var field = JsonFieldRegex.Match(decoded); field.Success; field = field.NextMatch())
+        {
+            var start = field.Index + field.Length;
+            // Decoding loses the end of the value, so drop the rest of the line.
+            if (IsSensitiveKey(field.Groups["key"].Value[1..^1]) && start < decoded.Length &&
+                !decoded.AsSpan(start).StartsWith(Mask, StringComparison.Ordinal))
+                return string.Concat(decoded.AsSpan(0, start), Mask);
+        }
+        return line;
+    }
+
+    private static string MaskFields(string text)
     {
         StringBuilder? masked = null;
         var copied = 0;
@@ -46,7 +87,7 @@ public static class TrajectorySanitizer
             // The end of a nested value is unreliable in partial JSON, so drop everything after it.
             var end = text[start] is '{' or '[' ? text.Length : start + JsonScalarRegex.Match(text, start).Length;
             masked ??= new StringBuilder(text.Length);
-            masked.Append(text, copied, start - copied).Append("\"[REDACTED]\"");
+            masked.Append(text, copied, start - copied).Append(Mask);
             copied = end;
             field = JsonFieldRegex.Match(text, end);
         }
@@ -100,7 +141,7 @@ public static class TrajectorySanitizer
                 foreach (var item in value.EnumerateArray()) WriteRedactedJson(writer, item, pipeline);
                 writer.WriteEndArray();
                 break;
-            case JsonValueKind.String: writer.WriteStringValue(Redact(value.GetString()!, pipeline)); break;
+            case JsonValueKind.String: writer.WriteStringValue(Redact(MaskJsonText(value.GetString()!), pipeline)); break;
             default:
                 var raw = value.GetRawText();
                 var clean = Redact(raw, pipeline);
