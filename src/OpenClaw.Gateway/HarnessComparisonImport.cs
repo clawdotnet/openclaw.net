@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using OpenClaw.Agent;
+using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Features;
 using OpenClaw.Core.Models;
 
@@ -9,6 +10,7 @@ namespace OpenClaw.Gateway;
 internal static class HarnessComparisonImport
 {
     private const string SignedReportTitle = "Signed evaluation report";
+    private const string ImportActionType = "harness_comparison_import";
     private static readonly SemaphoreSlim ImportLock = new(1, 1);
 
     internal static IEnumerable<HarnessComparisonEnvelope> StoredReports(EvidenceBundle bundle)
@@ -31,6 +33,27 @@ internal static class HarnessComparisonImport
         }
     }
 
+    /// <summary>Saves imported proposals without replacing a candidate while its signed report is being linked.</summary>
+    internal static async Task<int> SaveProposalsAsync(ILearningProposalStore store, IEnumerable<LearningProposal> proposals,
+        CancellationToken ct)
+    {
+        var saved = 0;
+        await ImportLock.WaitAsync(ct);
+        try
+        {
+            foreach (var proposal in proposals.Where(static proposal => !string.IsNullOrWhiteSpace(proposal.Id)))
+            {
+                await store.SaveProposalAsync(proposal, ct);
+                saved++;
+            }
+        }
+        finally
+        {
+            ImportLock.Release();
+        }
+        return saved;
+    }
+
     internal static async Task<EvidenceBundle?> ImportAsync(string id, HarnessComparisonEnvelope envelope,
         LearningConfig config, LearningService learning, IAgentRuntime runtime, EvidenceBundleService evidence,
         GovernanceLedgerService ledger, string? actor, CancellationToken ct)
@@ -45,19 +68,26 @@ internal static class HarnessComparisonImport
         if (read != key.Length || verifier.KeySize != 256)
             return null;
 
-        var proposal = await learning.GetAsync(id, ct);
-        if (proposal is not { Kind: LearningProposalKind.HarnessChange, HarnessEvolution.Candidate: { } candidate } ||
-            proposal.Id != id || !HarnessComparison.Verify(envelope, id, candidate, spec, verifier))
-            return null;
-
         await ImportLock.WaitAsync(ct);
         try
         {
+            // Read under the lock so a proposal import cannot replace the candidate this report was verified against.
+            var proposal = await learning.GetAsync(id, ct);
+            if (proposal is not { Kind: LearningProposalKind.HarnessChange, HarnessEvolution.Candidate: { } candidate } ||
+                proposal.Id != id || !HarnessComparison.Verify(envelope, id, candidate, spec, verifier))
+                return null;
+
             if (await learning.RevalidateHarnessCandidateAsync(id, runtime, ct) is not { IsValid: true })
                 return null;
 
             var bundleId = "evb_" + envelope.Digest;
             var ledgerId = "gov_" + envelope.Digest;
+            // The ledger API accepts caller-supplied IDs, so an entry with this ID may belong to something else.
+            var entry = await ledger.GetAsync(ledgerId, ct);
+            if (entry is not null && (entry.LearningProposalId != id || entry.EvidenceBundleId != bundleId ||
+                entry.Source != GovernanceLedgerSources.EvidenceReview || entry.ActionType != ImportActionType))
+                return null;
+
             var report = envelope.Report;
             if (report.Recovery is not null && (proposal.HarnessEvolution.Lesson is not { } lesson ||
                 !await learning.MatchesLessonAsync(report, lesson, ct)))
@@ -91,12 +121,12 @@ internal static class HarnessComparisonImport
             }
 
             // A retry after a failed ledger write completes the linkage without duplicating evidence.
-            if (await ledger.GetAsync(ledgerId, ct) is null)
+            if (entry is null)
             {
                 await ledger.CreateAsync(new GovernanceLedgerEntry
                 {
                     Id = ledgerId, Source = GovernanceLedgerSources.EvidenceReview, Decision = GovernanceDecisions.Approved,
-                    ActionType = "harness_comparison_import", ActionSummary = "Import signed comparison evidence",
+                    ActionType = ImportActionType, ActionSummary = "Import signed comparison evidence",
                     DecisionReason = summary, LearningProposalId = id, EvidenceBundleId = bundleId, ActorId = actor,
                     Tags = ["harness_comparison", report.Mode]
                 }, ct);
