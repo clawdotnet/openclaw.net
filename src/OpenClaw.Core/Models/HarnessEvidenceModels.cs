@@ -7,6 +7,7 @@ public sealed record HarnessEvidenceCounts
     public int ToolAudits { get; init; }
     public bool HasUnauditedSkillExecution { get; init; }
     public bool HasDelegatedRun { get; init; }
+    public bool HasUnauditedToolDispatch { get; init; }
     public int Children { get; init; }
     public bool CancellationObserved { get; init; }
     public double ElapsedMs { get; init; }
