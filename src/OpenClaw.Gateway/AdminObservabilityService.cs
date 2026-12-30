@@ -313,8 +313,10 @@ internal sealed class AdminObservabilityService
         bool anonymize,
         bool includeEvidence,
         bool includeGovernance,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool includeHarnessIdentity = false)
     {
+        var exportHarnessIdentity = includeHarnessIdentity && !anonymize;
         DateTimeOffset startUtc;
         DateTimeOffset endUtc;
         if (!string.IsNullOrWhiteSpace(sessionId) && fromUtc is null && toUtc is null)
@@ -346,15 +348,15 @@ internal sealed class AdminObservabilityService
                     if (turn.Timestamp < startUtc || turn.Timestamp > endUtc)
                         continue;
 
-                    await WriteTrajectoryRecordAsync(writer, BuildMessageTrajectoryRecord(session, turn, i, anonymize), ct);
+                    await WriteTrajectoryRecordAsync(writer, BuildMessageTrajectoryRecord(session, turn, i, anonymize, exportHarnessIdentity), ct);
 
                     if (turn.ToolCalls is null)
                         continue;
 
                     foreach (var toolCall in turn.ToolCalls)
                     {
-                        await WriteTrajectoryRecordAsync(writer, BuildToolCallTrajectoryRecord(session, turn, i, toolCall, anonymize), ct);
-                        await WriteTrajectoryRecordAsync(writer, BuildToolResultTrajectoryRecord(session, turn, i, toolCall, anonymize), ct);
+                        await WriteTrajectoryRecordAsync(writer, BuildToolCallTrajectoryRecord(session, turn, i, toolCall, anonymize, exportHarnessIdentity), ct);
+                        await WriteTrajectoryRecordAsync(writer, BuildToolResultTrajectoryRecord(session, turn, i, toolCall, anonymize, exportHarnessIdentity), ct);
                     }
                 }
 
@@ -539,7 +541,8 @@ internal sealed class AdminObservabilityService
         await writer.WriteLineAsync(JsonSerializer.Serialize(record, CoreJsonContext.Default.TrajectoryExportRecord).AsMemory(), ct);
     }
 
-    private TrajectoryExportRecord BuildMessageTrajectoryRecord(Session session, ChatTurn turn, int turnIndex, bool anonymize)
+    private TrajectoryExportRecord BuildMessageTrajectoryRecord(Session session, ChatTurn turn, int turnIndex,
+        bool anonymize, bool includeHarnessIdentity)
     {
         var isAssistant = string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase);
         return new TrajectoryExportRecord
@@ -550,6 +553,7 @@ internal sealed class AdminObservabilityService
             ChannelId = ExportSessionId(session.ChannelId, anonymize),
             SenderId = ExportSessionId(session.SenderId, anonymize),
             TurnIndex = turnIndex,
+            HarnessSnapshotId = includeHarnessIdentity ? turn.HarnessSnapshotId : null,
             Role = turn.Role,
             Content = ExportText(turn.Content, anonymize, _redaction),
             Anonymized = anonymize
@@ -561,7 +565,8 @@ internal sealed class AdminObservabilityService
         ChatTurn turn,
         int turnIndex,
         ToolInvocation toolCall,
-        bool anonymize)
+        bool anonymize,
+        bool includeHarnessIdentity)
         => new()
         {
             Type = "tool_call",
@@ -570,6 +575,7 @@ internal sealed class AdminObservabilityService
             ChannelId = ExportSessionId(session.ChannelId, anonymize),
             SenderId = ExportSessionId(session.SenderId, anonymize),
             TurnIndex = turnIndex,
+            HarnessSnapshotId = includeHarnessIdentity ? toolCall.HarnessSnapshotId : null,
             ToolName = toolCall.ToolName,
             CallId = ExportOptionalId(toolCall.CallId, anonymize),
             Arguments = ExportText(toolCall.Arguments, anonymize, _redaction),
@@ -581,7 +587,8 @@ internal sealed class AdminObservabilityService
         ChatTurn turn,
         int turnIndex,
         ToolInvocation toolCall,
-        bool anonymize)
+        bool anonymize,
+        bool includeHarnessIdentity)
         => new()
         {
             Type = "tool_result",
@@ -590,6 +597,7 @@ internal sealed class AdminObservabilityService
             ChannelId = ExportSessionId(session.ChannelId, anonymize),
             SenderId = ExportSessionId(session.SenderId, anonymize),
             TurnIndex = turnIndex,
+            HarnessSnapshotId = includeHarnessIdentity ? toolCall.HarnessSnapshotId : null,
             ToolName = toolCall.ToolName,
             CallId = ExportOptionalId(toolCall.CallId, anonymize),
             Result = ExportText(toolCall.Result, anonymize, _redaction),

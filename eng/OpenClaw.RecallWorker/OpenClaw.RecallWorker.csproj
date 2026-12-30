@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/OpenClaw.MicrosoftAgentFrameworkAdapter/OpenClaw.MicrosoftAgentFrameworkAdapter.csproj" />
+    <!-- Share only the wire contract. The evaluator and oracle assembly must stay outside the sandbox. -->
+    <Compile Include="../../src/OpenClaw.Testing/RecallWire.cs" Link="RecallWire.cs" />
+  </ItemGroup>
+</Project>

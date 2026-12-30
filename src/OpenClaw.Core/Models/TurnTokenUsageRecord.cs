@@ -1,7 +1,13 @@
+using System.Text.Json.Serialization;
+
 namespace OpenClaw.Core.Models;
 
 public sealed record TurnTokenUsageRecord
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HarnessSnapshotId { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? HarnessTurnId { get; init; }
     public string? CorrelationId { get; init; }
     public required string SessionId { get; init; }
     public required string ChannelId { get; init; }

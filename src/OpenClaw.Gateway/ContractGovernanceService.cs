@@ -276,7 +276,7 @@ internal sealed class ContractGovernanceService
         if (session.ContractPolicy is null)
             return;
 
-        session.ContractAccumulatedCostUsd += ComputeTurnCostUsd(providerId, modelId, inputTokens, outputTokens);
+        session.AddContractCost(ComputeTurnCostUsd(providerId, modelId, inputTokens, outputTokens));
     }
 
     public bool CancelContract(string contractId, SessionManager sessionManager, out Session? detachedSession)

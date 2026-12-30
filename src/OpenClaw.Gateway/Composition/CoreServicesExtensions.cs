@@ -98,6 +98,15 @@ internal static class CoreServicesExtensions
             new AllowlistManager(config.Memory.StoragePath, sp.GetRequiredService<ILogger<AllowlistManager>>()));
 
         services.AddHostedService<RegressionCaptureWorker>();
+        if (config.Learning.HarnessIdentityEnabled)
+        {
+            services.AddSingleton<IHarnessSnapshotStore>(_ =>
+                new FileHarnessSnapshotStore(Path.Join(config.Memory.StoragePath, "harness-snapshots")));
+            services.AddSingleton<HarnessSnapshotPersistenceSink>();
+            services.AddSingleton<IHarnessSnapshotSink>(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());
+            services.AddHostedService(sp => sp.GetRequiredService<HarnessSnapshotPersistenceSink>());
+        }
+
         services.AddSingleton<RuntimeMetrics>();
         services.AddSingleton<IMemoryStore>(sp => CreateMemoryStore(
             startup,
@@ -222,6 +231,7 @@ internal static class CoreServicesExtensions
         services.AddSingleton<AutomationRunCoordinator>();
         services.AddSingleton<IAutomationRunDispatcher>(sp => sp.GetRequiredService<AutomationRunCoordinator>());
         services.AddSingleton<GatewayAutomationService>();
+        services.AddSingleton<HarnessCandidateValidationService>();
         services.AddSingleton<LearningService>();
         services.AddSingleton<HarnessContractService>();
         services.AddSingleton<EvidenceBundleService>();

@@ -12,6 +12,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- The CLI runs only text skills in isolated comparisons. Trim the meta-skill template engine. -->
+    <RuntimeHostConfigurationOption Include="OpenClaw.Agent.MetaSkillExecution" Value="false" Trim="true" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\OpenClaw.Client\OpenClaw.Client.csproj" />
     <ProjectReference Include="..\OpenClaw.Core\OpenClaw.Core.csproj" />
     <ProjectReference Include="..\OpenClaw.Payments.Abstractions\OpenClaw.Payments.Abstractions.csproj" />

@@ -7,6 +7,8 @@ namespace OpenClaw.Agent;
 
 public interface IAgentRuntime
 {
+    string? CurrentHarnessSnapshotId => null;
+
     CircuitState CircuitBreakerState { get; }
     IReadOnlyList<string> LoadedSkillNames { get; }
 
@@ -15,6 +17,9 @@ public interface IAgentRuntime
     /// <c>load_skill</c> tool to resolve a skill body on demand (progressive disclosure).
     /// </summary>
     IReadOnlyList<SkillDefinition> LoadedSkills { get; }
+
+    /// <summary>Reports a workspace or plugin claim even if it is not currently eligible.</summary>
+    bool IsManagedSkillShadowed(string name) => false;
 
     /// <summary>
     /// Snapshot of the currently registered AITool declarations (kingcrab extension,

@@ -4,6 +4,8 @@
 
 `OpenClaw.Testing` can import one user exchange from the gateway's version 1 JSONL trajectory export and replay its provider responses and tool outputs through the real runtime. This tests orchestration, tool dispatch, approval behavior, and output assertions without repeating external actions.
 
+[Harness comparisons](../HARNESS_COMPARISON.md) accept a replay fixture in a replay scenario. The recorded final response only checks orchestration compatibility. Use a fresh scenario with an independent outcome expectation for a scored transition.
+
 The new sample is an executable entry point:
 
 ```sh
@@ -14,6 +16,8 @@ dotnet run --project samples/OpenClaw.TrajectoryReplay -- \
 Choose the **session ID as it appears in the export** and the user prompt's `turnIndex`. With anonymized exports, use the anonymized ID. The exchange ends at the next prompt. The expected answer is an independent assertion supplied by the test author, not inferred from the capture. The sample exits nonzero when the assertion fails or replay diverges.
 
 The sample creates isolated temporary memory, uses only recorded provider/tool adapters, and removes its temporary memory afterward. It does not connect to model providers or register real tools. The existing `openclaw test run` command keeps its existing behavior; this sample and the SDK API explicitly select real-runtime replay.
+
+An authenticated operator can add the optional `harnessSnapshotId` field to the version 1 export with `includeHarnessIdentity=true` on `/admin/trajectory/export`. Anonymized exports omit the field. Replay import ignores it, and automatic regression captures keep the same fixture identity. See [Harness snapshot identity](../HARNESS_IDENTITY.md) for attribution limits.
 
 ## Import, inspect, and store a fixture
 

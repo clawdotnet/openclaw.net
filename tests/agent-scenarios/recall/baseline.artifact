@@ -1,0 +1,22 @@
+{
+  "recall": {
+    "enabled": true,
+    "maxNotes": 3,
+    "maxChars": 2000
+  },
+  "snapshot": {
+    "schemaVersion": 1,
+    "coverage": "complete",
+    "missingInputs": [],
+    "id": "hs_f265173cc334e087d3169b6018004574",
+    "runtime": "native",
+    "inputs": [
+      {
+        "kind": "setting",
+        "name": "memory.recall",
+        "contentSha256": "6c774ed5f3e08d95fe522d80c9ae985a2675b20ecb5a7a9e0f54e0648a35ca1c",
+        "contentLength": 45
+      }
+    ]
+  }
+}

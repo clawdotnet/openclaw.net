@@ -8,6 +8,32 @@ namespace OpenClaw.Tests;
 
 public sealed class GatewayBootstrapExtensionsTests
 {
+    [Fact]
+    public void LoadGatewayConfig_WhenHarnessEvaluationManifestIsConfigured_ShouldBindManifest()
+    {
+        const string prefix = "OpenClaw:Learning:HarnessCandidateEvaluation:";
+        var corpusDigest = new string('a', 64);
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [prefix + "Id"] = "recall-v1",
+                [prefix + "EvaluatorVersion"] = "1",
+                [prefix + "CorpusSha256"] = corpusDigest,
+                [prefix + "ScenarioIds:0"] = "note-budget",
+                [prefix + "ScenarioIds:1"] = "recall-fact"
+            })
+            .Build();
+
+        var manifest = GatewayBootstrapExtensions.LoadGatewayConfig(configuration, loadPersistedSettings: false)
+            .Learning.HarnessCandidateEvaluation;
+
+        Assert.NotNull(manifest);
+        Assert.Equal("recall-v1", manifest.Id);
+        Assert.Equal("1", manifest.EvaluatorVersion);
+        Assert.Equal(corpusDigest, manifest.CorpusSha256);
+        Assert.Equal(["note-budget", "recall-fact"], manifest.ScenarioIds);
+    }
+
     [Theory]
     [InlineData("AllowViewerAgentExecution", "true")]
     [InlineData("AllowViewerAgentExecution", "false")]

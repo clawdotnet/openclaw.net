@@ -58,15 +58,14 @@ public sealed class NativeAgentRuntimeFactory : IAgentRuntimeFactory
             toolAuditLog: context.ToolAuditLog,
             goalService: context.Services.GetService(typeof(OpenClaw.Core.Abstractions.IGoalService)) as OpenClaw.Core.Abstractions.IGoalService,
             interceptors: context.Interceptors,
-            capabilitySlotExecutor: context.CapabilitySlotExecutor);
+            capabilitySlotExecutor: context.CapabilitySlotExecutor,
+            harnessSnapshotSink: context.HarnessSnapshotSink);
 
     public IAgentRuntime Create(AgentRuntimeFactoryContext context)
     {
         var toolUsageTracker = context.ToolUsageTracker;
-        IAgentRuntime agentRuntime = CreateRuntime(context.ChatClient, context.Tools, context, toolUsageTracker);
-
         if (!context.Config.Delegation.Enabled || context.Config.Delegation.Profiles.Count == 0)
-            return agentRuntime;
+            return CreateRuntime(context.ChatClient, context.Tools, context, toolUsageTracker);
 
         var delegateTool = new DelegateTool(
             context.ChatClient,

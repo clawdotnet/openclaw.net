@@ -13,14 +13,5 @@ public sealed class ProviderUsageTurnTokenUsageObserver : ITurnTokenUsageObserve
     }
 
     public void RecordTurn(TurnTokenUsageRecord record)
-        => _providerUsage.RecordTurn(
-            record.SessionId,
-            record.ChannelId,
-            record.ProviderId,
-            record.ModelId,
-            record.InputTokens,
-            record.OutputTokens,
-            record.CacheReadTokens,
-            record.CacheWriteTokens,
-            record.EstimatedInputTokensByComponent);
+        => _providerUsage.RecordTurn(record);
 }
