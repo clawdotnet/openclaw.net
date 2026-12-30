@@ -46,6 +46,7 @@ public sealed class TurnContext
     private int _harnessUnauditedSkillExecution;
     private int _harnessDelegatedRun;
     private int _harnessChildCount;
+    private int _harnessOpenToolDispatches;
 
     public int? NextHarnessUsageOrdinal() =>
         HarnessEvidenceEnabled ? Interlocked.Increment(ref _harnessUsageCount) : null;
@@ -72,6 +73,19 @@ public sealed class TurnContext
             Volatile.Write(ref _harnessDelegatedRun, 1);
     }
 
+    /// <summary>A dispatch that never reaches its audit, such as one cut off by a step timeout, leaves a gap.</summary>
+    public void BeginHarnessToolDispatch()
+    {
+        if (HarnessEvidenceEnabled)
+            Interlocked.Increment(ref _harnessOpenToolDispatches);
+    }
+
+    public void CompleteHarnessToolDispatch()
+    {
+        if (HarnessEvidenceEnabled)
+            Interlocked.Decrement(ref _harnessOpenToolDispatches);
+    }
+
     public void RecordHarnessChild()
     {
         if (HarnessEvidenceEnabled)
@@ -86,6 +100,7 @@ public sealed class TurnContext
             ToolAudits = Volatile.Read(ref _harnessAuditCount),
             HasUnauditedSkillExecution = Volatile.Read(ref _harnessUnauditedSkillExecution) != 0,
             HasDelegatedRun = Volatile.Read(ref _harnessDelegatedRun) != 0,
+            HasUnauditedToolDispatch = Volatile.Read(ref _harnessOpenToolDispatches) != 0,
             Children = Volatile.Read(ref _harnessChildCount),
             CancellationObserved = cancellationObserved,
             ElapsedMs = elapsed.TotalMilliseconds,

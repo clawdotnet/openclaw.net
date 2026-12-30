@@ -863,6 +863,7 @@ public sealed class AgentRuntime : IAgentRuntime
                 yield break;
             }
 
+            turnCtx.RecordLlmCall(streamResult.Elapsed, streamResult.InputTokens, streamResult.OutputTokens);
             session.AddTokenUsage(streamResult.InputTokens, streamResult.OutputTokens);
             session.AddCacheUsage(streamResult.CacheReadTokens, streamResult.CacheWriteTokens);
             if (!string.IsNullOrWhiteSpace(streamResult.ProviderId) && !string.IsNullOrWhiteSpace(streamResult.ModelId))
