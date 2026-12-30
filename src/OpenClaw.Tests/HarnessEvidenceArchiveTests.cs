@@ -118,6 +118,24 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Theory]
+    [InlineData("{\"user\":\"visible\",\"password\":\"private-example\",\n[2 more lines]", "visible", "[2 more lines]")]
+    [InlineData("\"visible\",\n  \"client_secret\" : \"private-example\",\n  \"port\": 80", "visible", "\"port\": 80")]
+    [InlineData("{\"user\":\"visible\",\"Api-Key\":\"private-exam", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"token\":\"private-\\\"example\\", "visible", "user")]
+    [InlineData("{\"password\":\"private-1\"}\n{\"password\":\"private-2\",\"user\":\"visible\"}", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"cookie\":[\"private-1\",{\"a\":\"private-2\"},", "visible", "user")]
+    [InlineData("{\"user\":\"visible\",\"token\":private-5,\"port\":80", "visible", "\"port\":80")]
+    [InlineData("[exit 0] visible \"token\" count: 4", "visible", "[exit 0] visible \"token\" count: 4")]
+    public void RedactPayload_WhenJsonIsPartial_ShouldMaskSensitiveFieldsAndKeepTheRest(string payload, string kept, string alsoKept)
+    {
+        var redacted = TrajectorySanitizer.RedactPayload(payload, new NoopRedactionPipeline());
+
+        Assert.DoesNotContain("private-", redacted);
+        Assert.Contains(kept, redacted);
+        Assert.Contains(alsoKept, redacted);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task CaptureAsync_WhenTurnDelegated_ShouldReportDelegatedRunGap(bool delegated)
@@ -141,7 +159,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
     }
 
     [Fact]
-    public async Task CaptureAsync_WhenMetaStepResumedOrRanAnUnauditedScript_ShouldReportBothGaps()
+    public async Task CaptureAsync_WhenMetaStepResumedOrRanUnauditedWork_ShouldReportEachGap()
     {
         using var store = new HarnessEvidenceArchiveStore(Path.Join(_root, "archive"));
         using var snapshots = new FileHarnessSnapshotStore(Path.Join(_root, "snapshots"));
@@ -151,6 +169,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         var session = new Session { Id = "session", ChannelId = "test", SenderId = "operator" };
         var context = new TurnContext { HarnessEvidenceEnabled = true };
         context.MarkUnauditedHarnessSkillExecution();
+        context.BeginHarnessToolDispatch();
         session.RecordHarnessTurnAttribution(new HarnessTurnAttribution
         {
             TurnId = TurnId, Kind = "meta", Status = HarnessTurnAttributionStatuses.Stable,
@@ -165,6 +184,7 @@ public sealed class HarnessEvidenceArchiveTests : IDisposable
         Assert.False(manifest.EvidenceComplete);
         Assert.Contains("prior_checkpoint_exchange_required:" + TurnId, manifest.Gaps);
         Assert.Contains("skill_execution_not_audited:" + TurnId, manifest.Gaps);
+        Assert.Contains("tool_dispatch_not_audited:" + TurnId, manifest.Gaps);
     }
 
     [Fact]

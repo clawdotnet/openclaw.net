@@ -657,6 +657,12 @@ public sealed class OpenClawToolExecutor
         var toolTimedOut = false;
         var afterHookCtx = hookCtx;
         var dispatchStarted = false;
+        void MarkDispatched()
+        {
+            if (!dispatchStarted)
+                turnCtx.BeginHarnessToolDispatch();
+            dispatchStarted = true;
+        }
         try
         {
             var substitution = await _sentinelSubstitution.SubstituteAsync(new SentinelSubstitutionContext
@@ -676,13 +682,13 @@ public sealed class OpenClawToolExecutor
             {
                 using var actionTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 if (_toolTimeoutSeconds > 0) actionTimeout.CancelAfter(TimeSpan.FromSeconds(_toolTimeoutSeconds));
-                dispatchStarted = true;
+                MarkDispatched();
                 result = await durableTool.ExecuteWithIdempotencyAsync(executionArgsJson, action.Id,
                     new ToolExecutionContext { Session = session, TurnContext = turnCtx, IdempotencyKey = action.Id, McpCallerCredentialContext = callerCredentialContext }, actionTimeout.Token);
             }
             else if (onDelta is not null && tool is IStreamingTool streamingTool)
             {
-                dispatchStarted = true;
+                MarkDispatched();
                 result = await ExecuteStreamingToolCollectAsync(streamingTool, executionArgsJson, onDelta, ct);
             }
             else if ((_metaInvokeExecutor is not null || _contextualMetaInvokeExecutor is not null) &&
@@ -703,7 +709,7 @@ public sealed class OpenClawToolExecutor
                 }
             }
             else
-                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct, callerCredentialContext, () => dispatchStarted = true);
+                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct, callerCredentialContext, MarkDispatched);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -858,6 +864,8 @@ public sealed class OpenClawToolExecutor
             GovernanceEvaluationMs = governanceDecision.EvaluationMs,
             GovernanceUnavailable = governanceDecision.IsUnavailable
         });
+        if (dispatchStarted)
+            turnCtx.CompleteHarnessToolDispatch();
         _logger?.LogDebug("[{CorrelationId}] Tool {Tool} completed in {Duration}ms ok={Ok}",
             turnCtx.CorrelationId,
             tool.Name,

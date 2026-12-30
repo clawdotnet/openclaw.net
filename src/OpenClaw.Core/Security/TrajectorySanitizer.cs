@@ -1,9 +1,19 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 namespace OpenClaw.Core.Security;
 
 public static class TrajectorySanitizer
 {
+    private static readonly Regex JsonFieldRegex = new(
+        @"""(?<key>[^""\\]{1,64})""\s*:\s*",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    // An unterminated string or scalar runs to the end of the text.
+    private static readonly Regex JsonScalarRegex = new(
+        @"\G(?:""(?:[^""\\]|\\[\s\S])*(?:""|\\?\z)|[^\s,}\]]+)",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
     public static string RedactPayload(string text, IRedactionPipeline pipeline)
     {
         // Truncated tool output can end inside a surrogate pair, which JsonDocument.Parse rejects with ArgumentException.
@@ -16,8 +26,36 @@ public static class TrajectorySanitizer
             using (var writer = new Utf8JsonWriter(stream)) WriteRedactedJson(writer, json.RootElement, pipeline);
             return Encoding.UTF8.GetString(stream.ToArray());
         }
-        catch (JsonException) { return Redact(text, pipeline); }
+        catch (JsonException) { return Redact(MaskPartialJson(text), pipeline); }
     }
+
+    /// <summary>Masks sensitive fields in text that holds JSON but does not parse, such as a truncated tool result.</summary>
+    private static string MaskPartialJson(string text)
+    {
+        StringBuilder? masked = null;
+        var copied = 0;
+        for (var field = JsonFieldRegex.Match(text); field.Success;)
+        {
+            var start = field.Index + field.Length;
+            if (!IsSensitiveKey(field.Groups["key"].Value) || start == text.Length)
+            {
+                field = field.NextMatch();
+                continue;
+            }
+
+            // The end of a nested value is unreliable in partial JSON, so drop everything after it.
+            var end = text[start] is '{' or '[' ? text.Length : start + JsonScalarRegex.Match(text, start).Length;
+            masked ??= new StringBuilder(text.Length);
+            masked.Append(text, copied, start - copied).Append("\"[REDACTED]\"");
+            copied = end;
+            field = JsonFieldRegex.Match(text, end);
+        }
+        return masked is null ? text : masked.Append(text, copied, text.Length - copied).ToString();
+    }
+
+    private static bool IsSensitiveKey(string name) =>
+        name.Replace("_", "").Replace("-", "").ToLowerInvariant() is "password" or "secret" or "apikey" or "token" or "accesstoken"
+            or "refreshtoken" or "authorization" or "cookie" or "clientsecret" or "privatekey" or "sessiontoken" or "xapikey";
 
     public static string Redact(string text, IRedactionPipeline pipeline)
         => new BaselineSecretRedactor().Redact(pipeline.Redact(text));
@@ -34,8 +72,7 @@ public static class TrajectorySanitizer
                     var key = Redact(property.Name, pipeline);
                     if (!keys.Add(key)) throw new InvalidDataException("Duplicate argument keys after redaction.");
                     writer.WritePropertyName(key);
-                    var normalized = property.Name.Replace("_", "").Replace("-", "").ToLowerInvariant();
-                    if (normalized is "password" or "secret" or "apikey" or "token" or "accesstoken" or "refreshtoken" or "authorization" or "cookie" or "clientsecret" or "privatekey" or "sessiontoken" or "xapikey")
+                    if (IsSensitiveKey(property.Name))
                         writer.WriteStringValue("[REDACTED]");
                     else WriteRedactedJson(writer, property.Value, pipeline);
                 }

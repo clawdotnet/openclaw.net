@@ -2772,6 +2772,15 @@ public sealed partial class GatewayAdminEndpointTests
         using var feedbackResponse = await harness.Client.SendAsync(feedback, ct);
         Assert.Equal(HttpStatusCode.Created, feedbackResponse.StatusCode);
 
+        // Valid JSON can escape every character of the longest accepted note.
+        foreach (var (length, status) in new[] { (2000, HttpStatusCode.Created), (2001, HttpStatusCode.BadRequest) })
+        {
+            using var escaped = ArchiveRequest(HttpMethod.Post, route + "/" + manifest.Id + "/feedback", harness.AuthToken,
+                "{\"note\":\"" + string.Concat(Enumerable.Repeat("\\u4e2d", length)) + "\"}");
+            using var escapedResponse = await harness.Client.SendAsync(escaped, ct);
+            Assert.Equal(status, escapedResponse.StatusCode);
+        }
+
         using var read = ArchiveRequest(HttpMethod.Get, route + "/" + manifest.Id, harness.AuthToken);
         using var readResponse = await harness.Client.SendAsync(read, ct);
         readResponse.EnsureSuccessStatusCode();
@@ -2779,7 +2788,7 @@ public sealed partial class GatewayAdminEndpointTests
         var run = JsonSerializer.Deserialize(await readResponse.Content.ReadAsStringAsync(ct), CoreJsonContext.Default.HarnessEvidenceRun)!;
         Assert.Equal(manifest.TraceSha256, run.Manifest.TraceSha256);
         Assert.Equal("Archived prompt", Assert.Single(run.Trace.History).Turn.Content);
-        Assert.Equal([HarnessEvidenceOutcomeKinds.Unknown, HarnessEvidenceOutcomeKinds.OperatorFeedback],
+        Assert.Equal([HarnessEvidenceOutcomeKinds.Unknown, HarnessEvidenceOutcomeKinds.OperatorFeedback, HarnessEvidenceOutcomeKinds.OperatorFeedback],
             run.Outcomes.Select(outcome => outcome.Kind));
 
         using var index = ArchiveRequest(HttpMethod.Get, route, harness.AuthToken);
