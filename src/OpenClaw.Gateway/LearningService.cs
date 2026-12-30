@@ -25,6 +25,7 @@ internal sealed class LearningService
     private readonly LlmProviderRegistry? _providerRegistry;
     private readonly GatewayRuntimeHolder? _runtimeHolder;
     private readonly HashSet<string>? _configuredDeliveryChannelIds;
+    private readonly HarnessCandidateValidationService? _candidateValidation;
 
     public LearningService(
         LearningConfig config,
@@ -35,7 +36,8 @@ internal sealed class LearningService
         ILogger<LearningService> logger,
         LlmProviderRegistry? providerRegistry = null,
         GatewayRuntimeHolder? runtimeHolder = null,
-        IEnumerable<string>? deliveryChannelIds = null)
+        IEnumerable<string>? deliveryChannelIds = null,
+        HarnessCandidateValidationService? candidateValidation = null)
     {
         _config = config;
         _proposalStore = proposalStore;
@@ -45,6 +47,7 @@ internal sealed class LearningService
         _logger = logger;
         _providerRegistry = providerRegistry;
         _runtimeHolder = runtimeHolder;
+        _candidateValidation = candidateValidation;
         _configuredDeliveryChannelIds = deliveryChannelIds is null
             ? null
             : new HashSet<string>(
@@ -85,7 +88,20 @@ internal sealed class LearningService
     public ValueTask<LearningProposal?> GetAsync(string proposalId, CancellationToken ct)
         => _proposalStore.GetProposalAsync(proposalId, ct);
 
-    public async ValueTask<LearningProposal> CreateHarnessChangeProposalAsync(HarnessEvolutionProposalCreateRequest request, CancellationToken ct)
+    public async ValueTask<HarnessCandidateValidationResult?> RevalidateHarnessCandidateAsync(
+        string proposalId, IAgentRuntime runtime, CancellationToken ct)
+    {
+        var proposal = await _proposalStore.GetProposalAsync(proposalId, ct);
+        if (proposal?.HarnessEvolution?.Candidate is not { } candidate)
+            return null;
+
+        return _candidateValidation is null
+            ? new HarnessCandidateValidationResult([new("candidate_validation_unavailable", "Typed candidate validation requires the active gateway.")])
+            : await _candidateValidation.RevalidateAsync(candidate, runtime, ct);
+    }
+
+    public async ValueTask<LearningProposal> CreateHarnessChangeProposalAsync(
+        HarnessEvolutionProposalCreateRequest request, CancellationToken ct, IAgentRuntime? runtime = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         EnsureHarnessEvolutionEnabled();
@@ -104,14 +120,14 @@ internal sealed class LearningService
             proposedChange,
             request.PredictedImprovement,
             request.RollbackPlan,
-            request.FalsificationTests,
-            request.RegressionCategories,
-            request.RelatedHarnessContractIds.Count +
-            request.RelatedEvidenceBundleIds.Count +
-            request.RelatedGovernanceLedgerIds.Count +
-            request.RelatedRegressionReportIds.Count +
-            request.SourceRuntimeEventIds.Count +
-            request.SourceSessionIds.Count,
+            request.FalsificationTests ?? [],
+            request.RegressionCategories ?? [],
+            (request.RelatedHarnessContractIds?.Count ?? 0) +
+            (request.RelatedEvidenceBundleIds?.Count ?? 0) +
+            (request.RelatedGovernanceLedgerIds?.Count ?? 0) +
+            (request.RelatedRegressionReportIds?.Count ?? 0) +
+            (request.SourceRuntimeEventIds?.Count ?? 0) +
+            (request.SourceSessionIds?.Count ?? 0),
             riskLevel,
             applyMode,
             request.IsAutoApplicable,
@@ -119,13 +135,21 @@ internal sealed class LearningService
         if (validation.Errors.Count > 0)
             throw new ArgumentException(string.Join(" ", validation.Errors));
 
-        var fingerprint = BuildProposalFingerprint(
-            LearningProposalKind.HarnessChange,
-            actorId,
-            component,
-            changeType,
-            failureMode,
-            proposedChange);
+        HarnessCandidate? candidate = null;
+        if (request.Candidate is { } payload)
+        {
+            if (_candidateValidation is null || runtime is null)
+                throw new InvalidOperationException("Typed candidate validation requires the active gateway.");
+
+            var outcome = await _candidateValidation.ValidateAsync(payload, runtime, ct);
+            candidate = outcome.Candidate ?? throw new ArgumentException(string.Join(" ", outcome.Result.Issues.Select(issue => issue.Message)));
+            if (!candidate.Payload.Edits.Any(edit => edit.Component == component))
+                throw new ArgumentException("The proposal component must match a candidate edit.");
+        }
+
+        var fingerprint = BuildProposalFingerprint(LearningProposalKind.HarnessChange, actorId, candidate is null
+            ? [component, changeType, failureMode, proposedChange]
+            : [component, changeType, failureMode, proposedChange, candidate.PayloadDigest, candidate.EvaluationSpecDigest]);
 
         var harnessEvolution = new HarnessEvolutionProposal
         {
@@ -151,7 +175,8 @@ internal sealed class LearningService
             ApplyMode = applyMode,
             IsAutoApplicable = request.IsAutoApplicable,
             RequiresRegression = requiresRegression,
-            RegressionCategories = NormalizeStringList(request.RegressionCategories)
+            RegressionCategories = NormalizeStringList(request.RegressionCategories),
+            Candidate = candidate
         };
 
         var allHarnessProposals = await _proposalStore.ListProposalsAsync(null, LearningProposalKind.HarnessChange, ct);
@@ -1392,7 +1417,8 @@ Use it when repeated requests resemble the sessions that produced this draft.
             ApplyMode = source.ApplyMode,
             IsAutoApplicable = source.IsAutoApplicable,
             RequiresRegression = requiresRegression ?? source.RequiresRegression,
-            RegressionCategories = regressionCategories ?? source.RegressionCategories
+            RegressionCategories = regressionCategories ?? source.RegressionCategories,
+            Candidate = source.Candidate
         };
 
     private static HarnessEvolutionValidationResult ValidateHarnessEvolutionRequest(
@@ -1500,6 +1526,7 @@ Use it when repeated requests resemble the sessions that produced this draft.
 
     private static bool IsKnownHarnessComponent(string component)
         => string.Equals(component, HarnessEvolutionComponents.Memory, StringComparison.OrdinalIgnoreCase) ||
+           string.Equals(component, HarnessEvolutionComponents.Skills, StringComparison.OrdinalIgnoreCase) ||
            string.Equals(component, HarnessEvolutionComponents.Retrieval, StringComparison.OrdinalIgnoreCase) ||
            string.Equals(component, HarnessEvolutionComponents.Tools, StringComparison.OrdinalIgnoreCase) ||
            string.Equals(component, HarnessEvolutionComponents.Approvals, StringComparison.OrdinalIgnoreCase) ||

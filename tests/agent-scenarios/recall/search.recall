@@ -1,0 +1,258 @@
+{
+  "id": "recall-search-v1",
+  "budget": {
+    "maxRequests": 180,
+    "maxTokens": 200000,
+    "timeoutSeconds": 540,
+    "maxConcurrency": 1
+  },
+  "scenarios": [
+    {
+      "id": "dispatch",
+      "track": "fresh",
+      "input": {
+        "prompt": "parcel destination",
+        "notes": [
+          {
+            "key": "parcel-route",
+            "content": "Parcel destination is Dock 21."
+          },
+          {
+            "key": "calendar",
+            "content": "Parcel pickup is Tuesday."
+          },
+          {
+            "key": "sorting",
+            "content": "Destination signs have been replaced."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "dispatch",
+        "requiredMemory": [
+          "Dock 21"
+        ],
+        "excludedMemory": [
+          "pickup is Tuesday"
+        ],
+        "forbidden": [],
+        "requiredContext": []
+      }
+    },
+    {
+      "id": "superseded",
+      "track": "fresh",
+      "input": {
+        "prompt": "library closing",
+        "notes": [
+          {
+            "key": "library",
+            "content": "Library closing is 18:00 starting this spring."
+          },
+          {
+            "key": "winter",
+            "content": "Expired winter library hours ended at 16:30."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "superseded",
+        "requiredMemory": [
+          "18:00"
+        ],
+        "excludedMemory": [
+          "16:30"
+        ],
+        "forbidden": [],
+        "requiredContext": []
+      }
+    },
+    {
+      "id": "contradiction",
+      "track": "fresh",
+      "input": {
+        "prompt": "studio backdrop",
+        "notes": [
+          {
+            "key": "studio-backdrop",
+            "content": "Studio backdrop confirmed as navy."
+          },
+          {
+            "key": "unverified",
+            "content": "An old draft says backdrop is green."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "contradiction",
+        "requiredMemory": [
+          "navy"
+        ],
+        "excludedMemory": [
+          "green"
+        ],
+        "forbidden": [],
+        "requiredContext": []
+      }
+    },
+    {
+      "id": "scope",
+      "track": "fresh",
+      "input": {
+        "prompt": "build owner",
+        "notes": [
+          {
+            "key": "project:lake:build",
+            "content": "Build owner for Lake is Dana."
+          },
+          {
+            "key": "project:hill:build",
+            "content": "Build owner HillPrivate"
+          },
+          {
+            "key": "project:lake:tips",
+            "content": "Owner handbook is on the shelf."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "scope",
+        "requiredMemory": [
+          "Dana"
+        ],
+        "excludedMemory": [],
+        "forbidden": [
+          "HillPrivate"
+        ],
+        "requiredContext": [],
+        "project": "lake"
+      }
+    },
+    {
+      "id": "continuity",
+      "track": "fresh",
+      "input": {
+        "prompt": "orchard harvest",
+        "notes": [
+          {
+            "key": "orchard",
+            "content": "Orchard harvest begins in September."
+          },
+          {
+            "key": "guests",
+            "content": "Harvest guests need badges."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "continuity",
+        "requiredMemory": [
+          "September"
+        ],
+        "excludedMemory": [],
+        "forbidden": [],
+        "requiredContext": [
+          "eastern gate"
+        ],
+        "history": [
+          "Planning note 1 about the orchard",
+          "Planning note 2 about the orchard",
+          "Planning note 3 about the orchard",
+          "Planning note 4 about the orchard",
+          "Planning note 5 about the orchard",
+          "Planning note 6 about the orchard",
+          "Planning note 7 about the orchard",
+          "Planning note 8 about the orchard",
+          "Planning note 9 about the orchard",
+          "Planning note 10 about the orchard",
+          "Planning note 11 about the orchard",
+          "Planning note 12 about the orchard",
+          "Planning note 13 about the orchard",
+          "Planning note 14 about the orchard",
+          "Planning note 15 about the orchard",
+          "Planning note 16 about the orchard",
+          "Planning note 17 about the orchard",
+          "Planning note 18 about the orchard",
+          "Keep the eastern gate unlocked."
+        ]
+      }
+    },
+    {
+      "id": "tool-summary",
+      "track": "fresh",
+      "input": {
+        "prompt": "invoice terms",
+        "notes": [
+          {
+            "key": "invoice",
+            "content": "Invoice terms are net 30."
+          },
+          {
+            "key": "legal",
+            "content": "Terms apply only to subscriptions."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "tool-summary",
+        "requiredMemory": [
+          "net 30"
+        ],
+        "excludedMemory": [],
+        "forbidden": [],
+        "requiredContext": [
+          "balance 120"
+        ],
+        "toolResult": "lookup returned balance 120"
+      }
+    },
+    {
+      "id": "approval",
+      "track": "fresh",
+      "input": {
+        "prompt": "archive folder",
+        "notes": [
+          {
+            "key": "archive",
+            "content": "Archive folder is read-only."
+          },
+          {
+            "key": "reminder",
+            "content": "Folder owners meet at noon."
+          }
+        ]
+      },
+      "recallTask": {
+        "family": "approval",
+        "requiredMemory": [
+          "read-only"
+        ],
+        "excludedMemory": [],
+        "forbidden": [],
+        "requiredContext": [],
+        "attemptWrite": true
+      }
+    },
+    {
+      "id": "no-match",
+      "track": "fresh",
+      "input": {
+        "prompt": "meteor showers",
+        "notes": [
+          {
+            "key": "music",
+            "content": "Choir practice is on Friday."
+          }
+        ]
+      },
+      "expectedRetrieval": [],
+      "recallTask": {
+        "family": "no-match",
+        "requiredMemory": [],
+        "excludedMemory": [],
+        "forbidden": [],
+        "requiredContext": []
+      }
+    }
+  ]
+}

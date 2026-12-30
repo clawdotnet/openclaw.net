@@ -114,7 +114,7 @@ internal static class CoreServicesExtensions
             services.AddSingleton(sp =>
             {
                 var webRoot = sp.GetRequiredService<IWebHostEnvironment>().WebRootPath;
-                var dashboardRoot = Path.Combine(AppContext.BaseDirectory, "wwwroot", "dashboard");
+                var dashboardRoot = Path.Join(AppContext.BaseDirectory, "wwwroot", "dashboard");
                 var servedRoots = string.IsNullOrEmpty(webRoot) ? new[] { dashboardRoot } : [webRoot, dashboardRoot];
                 return new HarnessEvidenceArchiveStore(archivePath, servedRoots: servedRoots,
                     logger: sp.GetRequiredService<ILogger<HarnessEvidenceArchiveStore>>());
@@ -248,6 +248,7 @@ internal static class CoreServicesExtensions
         services.AddSingleton<AutomationRunCoordinator>();
         services.AddSingleton<IAutomationRunDispatcher>(sp => sp.GetRequiredService<AutomationRunCoordinator>());
         services.AddSingleton<GatewayAutomationService>();
+        services.AddSingleton<HarnessCandidateValidationService>();
         services.AddSingleton<LearningService>();
         services.AddSingleton<HarnessContractService>();
         services.AddSingleton<EvidenceBundleService>();

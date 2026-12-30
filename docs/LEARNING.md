@@ -98,6 +98,12 @@ Set `OpenClaw:Learning:HarnessIdentityEnabled` to `true` to record harness defin
 
 Set `OpenClaw:Learning:HarnessEvidenceArchiveEnabled` to `true` alongside harness identity capture to enable the [private evidence archive](HARNESS_EVIDENCE_ARCHIVE.md). Both flags default to false.
 
+## Comparison evidence
+
+Operators can [compare typed harness candidates](HARNESS_COMPARISON.md) and import signed reports as evidence linked by learning proposal ID. An evidence import leaves the review status unchanged.
+
+The [sealed recall experiment](SEALED_RECALL.md) keeps its signed acceptance record in the evaluator account. A search pilot or ordinary comparison cannot authorize application.
+
 ## Relationship To Harness Tests
 
 Learning proposals are covered by normal unit and gateway tests, and they connect to the broader harness model in three ways:

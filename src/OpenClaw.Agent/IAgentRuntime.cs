@@ -18,6 +18,9 @@ public interface IAgentRuntime
     /// </summary>
     IReadOnlyList<SkillDefinition> LoadedSkills { get; }
 
+    /// <summary>Reports a workspace or plugin claim even if it is not currently eligible.</summary>
+    bool IsManagedSkillShadowed(string name) => false;
+
     /// <summary>
     /// Snapshot of the currently registered AITool declarations (kingcrab extension,
     /// used by the dev UI / observability endpoints).

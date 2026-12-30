@@ -13,7 +13,7 @@ namespace OpenClaw.Tests;
 
 public sealed class HarnessEvidenceArchiveTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "openclaw-evidence-" + Guid.NewGuid().ToString("N"));
+    private readonly string _root = Path.Join(Path.GetTempPath(), "openclaw-evidence-" + Guid.NewGuid().ToString("N"));
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly string TurnId = new('a', 32);
     private static readonly string InvocationId = new('b', 32);
