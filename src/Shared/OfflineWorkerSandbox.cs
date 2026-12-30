@@ -72,7 +72,8 @@ internal sealed class OfflineWorkerSandbox : IDisposable
         }
     }
 
-    internal async Task<string> RunAsync(string request, CancellationToken ct)
+    internal async Task<string> RunAsync(string request, CancellationToken ct,
+        Func<StreamReader, CancellationToken, Task<string>>? readResponse = null)
     {
         if (!File.Exists(_marker))
             throw new InvalidOperationException("Sandbox marker is missing.");
@@ -124,7 +125,7 @@ internal sealed class OfflineWorkerSandbox : IDisposable
             using var registration = limit.Token.Register(() => Terminate(process));
             try
             {
-                var stdout = ReadBoundedAsync(process.StandardOutput, limit.Token);
+                var stdout = (readResponse ?? ReadBoundedAsync)(process.StandardOutput, limit.Token);
                 var stderr = ReadBoundedAsync(process.StandardError, limit.Token);
                 await process.StandardInput.WriteAsync(request);
                 process.StandardInput.Close();
