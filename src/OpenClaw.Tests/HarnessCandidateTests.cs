@@ -216,6 +216,25 @@ public sealed class HarnessCandidateTests : IDisposable
     }
 
     [Fact]
+    public async Task ValidateAsync_WhenBaselineSkillExpandsItsDirectory_ShouldReject()
+    {
+        _config.Skills.Load.IncludeBundled = false;
+        var directory = Directory.CreateDirectory(Path.Join(_config.Skills.Load.ManagedRoot!, "compact-notes"));
+        var original = SkillText + "\nLook in {baseDir}.";
+        await File.WriteAllTextAsync(Path.Join(directory.FullName, "SKILL.md"), original, Ct);
+        var skill = Assert.Single(SkillLoader.LoadAll(_config.Skills, null, NullLogger.Instance));
+        Assert.Contains(directory.FullName, skill.Instructions);
+        var snapshot = new HarnessSnapshotBuilder(HarnessSnapshotRuntimes.Native)
+            .AddContent(HarnessSnapshotInputKinds.Skill, skill.Name, skill.Instructions).Build();
+        var (validator, runtime, _) = CreateValidator(snapshot);
+        runtime.LoadedSkills.Returns([skill]);
+
+        var result = await validator.ValidateAsync(Request(snapshot.Id, SkillEdit()), runtime, Ct);
+
+        Assert.Equal("skill_base_unverified", Assert.Single(result.Result.Issues).Code);
+    }
+
+    [Fact]
     public async Task ValidateAsync_WhenUpdatingSkillWithAdditionalFrontmatter_ShouldReject()
     {
         _config.Skills.Load.IncludeBundled = false;

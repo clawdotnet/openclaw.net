@@ -96,6 +96,10 @@ Feedback events include changed fields, before/after quality scores when known, 
 
 Set `OpenClaw:Learning:HarnessIdentityEnabled` to `true` to record harness definition IDs and turn attribution with Gateway runs. The setting defaults to `false`. The capture provides evidence for future harness proposals and runs independently of the proposal queue. See [Harness snapshot identity](HARNESS_IDENTITY.md) for coverage and storage.
 
+## Comparison evidence
+
+Operators can [compare typed harness candidates](HARNESS_COMPARISON.md) and import signed reports as evidence linked by learning proposal ID. An evidence import leaves the review status unchanged.
+
 ## Relationship To Harness Tests
 
 Learning proposals are covered by normal unit and gateway tests, and they connect to the broader harness model in three ways:
