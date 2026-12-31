@@ -326,7 +326,7 @@ internal sealed class HarnessDeploymentService(
             throw new HarnessDeploymentConflictException("Managed instructions require verified tool approval.");
 
         var bundle = await evidence.GetAsync("evb_" + approval.EvaluationDigest, ct);
-        if (bundle?.LearningProposalId != proposal.Id || !HarnessComparisonImport.StoredReports(bundle).Any(envelope =>
+        if (bundle is null || bundle.LearningProposalId != proposal.Id || !HarnessComparisonImport.StoredReports(bundle).Any(envelope =>
             envelope.Digest == approval.EvaluationDigest && HarnessComparison.Verify(envelope, proposal.Id, candidate, spec, key) &&
             envelope.Report.Verdict == "improved" &&
             envelope.Report.Scenarios.All(pair => pair.Candidate.Outcome is "pass" or "compatible")) ||

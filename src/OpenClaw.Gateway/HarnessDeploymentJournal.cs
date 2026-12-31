@@ -17,7 +17,7 @@ internal partial class HarnessVersionJson : JsonSerializerContext;
 /// <summary>One replaceable file per version. The proposal is a recoverable projection of this journal.</summary>
 internal sealed class HarnessDeploymentJournal(string storage)
 {
-    private readonly string _directory = Path.Combine(Path.GetFullPath(storage), "harness-deployments");
+    private readonly string _directory = Path.Join(Path.GetFullPath(storage), "harness-deployments");
 
     internal static string Digest(string? text) => Convert.ToHexStringLower(
         SHA256.HashData(Encoding.UTF8.GetBytes(text is null ? "absent" : "present\n" + text)));
