@@ -224,9 +224,9 @@ Perform git operations (Clone, Pull, Commit, Push).
 - **Safety**: Keep push disabled unless you really want it (see `AllowPush`).
 
 ### 10. Web Search (`web_search`)
-Search the web using Tavily, Brave, or SearXNG.
+Search the web using Tavily, Keenable, Brave, or SearXNG.
 - **Config**: `OpenClaw:Plugins:Native:WebSearch:Enabled=true`
-- **Providers**: `tavily` (default), `brave`, `searxng`
+- **Providers**: `tavily` (default), `keenable`, `brave`, `searxng`. Set with `OpenClaw:Plugins:Native:WebSearch:Provider`.
 - **Required**: `ApiKey`.
 
 ### 11. Web Fetch (`web_fetch`)

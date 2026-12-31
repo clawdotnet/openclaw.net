@@ -9,18 +9,58 @@ namespace OpenClaw.Agent.Tools;
 
 /// <summary>
 /// Native replica of the OpenClaw web-search plugin.
-/// Supports Tavily, Brave Search, and SearXNG backends.
+/// Supports Tavily, Keenable, Brave Search, and SearXNG backends.
 /// </summary>
 public sealed class WebSearchTool : ITool, IDisposable
 {
+    private const int KeenableSnippetMaxLength = 1000;
+
     private readonly WebSearchConfig _config;
     private readonly HttpClient _http;
+    private readonly string? _provider;
+    private readonly string? _apiKeyRef;
 
+    /// <summary>
+    /// Creates a web search tool. The provider and its key reference are fixed at construction.
+    /// The referenced secret is still resolved for each request.
+    /// </summary>
+    /// <param name="config">The web search configuration.</param>
+    /// <param name="httpClient">
+    /// An optional transport owned by the tool. When the provider is Keenable, the supplied
+    /// client must not follow redirects (for example, set <c>AllowAutoRedirect</c> to
+    /// <see langword="false"/>), because redirects can forward the Keenable API key to another host.
+    /// If omitted, the tool creates a transport appropriate for the configured provider.
+    /// </param>
     public WebSearchTool(WebSearchConfig config, HttpClient? httpClient = null)
     {
         _config = config;
-        _http = httpClient ?? HttpClientFactory.Create();
+        _provider = ParseProvider(config.Provider);
+        _apiKeyRef = config.ApiKey;
+        _http = httpClient ?? CreateHttpClientForProvider(_provider);
     }
+
+    /// <summary>
+    /// Keenable's key travels in a custom header, which .NET keeps when it follows a
+    /// redirect to another host, so redirects are off for that provider.
+    /// </summary>
+    internal static HttpClient CreateHttpClient(string provider)
+        => CreateHttpClientForProvider(ParseProvider(provider));
+
+    private static HttpClient CreateHttpClientForProvider(string? provider)
+        => HttpClientFactory.Create(allowAutoRedirect: provider != "keenable");
+
+    private static string? ParseProvider(string? provider)
+    {
+        if (provider is null) return null;
+        foreach (var known in KnownProviders)
+        {
+            if (string.Equals(provider, known, StringComparison.OrdinalIgnoreCase))
+                return known;
+        }
+        return string.Empty;
+    }
+
+    private static readonly string[] KnownProviders = ["tavily", "keenable", "brave", "searxng"];
 
     public string Name => "web_search";
     public string Description =>
@@ -48,12 +88,13 @@ public sealed class WebSearchTool : ITool, IDisposable
 
         try
         {
-            return _config.Provider.ToLowerInvariant() switch
+            return _provider switch
             {
                 "tavily" => await SearchTavilyAsync(query, maxResults, ct),
+                "keenable" => await SearchKeenableAsync(query, maxResults, ct),
                 "brave" => await SearchBraveAsync(query, maxResults, ct),
                 "searxng" => await SearchSearxngAsync(query, maxResults, ct),
-                _ => $"Error: Unsupported search provider '{_config.Provider}'. Use tavily, brave, or searxng."
+                _ => $"Error: Unsupported search provider '{_config.Provider}'. Use tavily, keenable, brave, or searxng."
             };
         }
         catch (HttpRequestException ex)
@@ -90,6 +131,44 @@ public sealed class WebSearchTool : ITool, IDisposable
 
         using var doc = await JsonDocument.ParseAsync(await response.Content.ReadAsStreamAsync(ct), cancellationToken: ct);
         return FormatResults(doc.RootElement, "results", "title", "url", "content");
+    }
+
+    private async Task<string> SearchKeenableAsync(string query, int maxResults, CancellationToken ct)
+    {
+        var apiKey = ResolveKey()
+            ?? throw new InvalidOperationException("web-search: Keenable API key not configured.");
+
+        using var request = new HttpRequestMessage(HttpMethod.Post, "https://api.keenable.ai/v1/search");
+        request.Headers.Add("X-API-Key", apiKey);
+
+        var body = new Dictionary<string, object?>
+        {
+            ["query"] = query,
+            ["max_results"] = maxResults,
+            ["mode"] = "realtime",
+            ["snippet_max_length"] = KeenableSnippetMaxLength,
+            ["disable_cards"] = true
+        };
+
+        using var content = BuildSearchJsonContent(body);
+        request.Content = content;
+
+        using var response = await _http.SendAsync(request, ct);
+        response.EnsureSuccessStatusCode();
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        try
+        {
+            using var doc = await JsonDocument.ParseAsync(stream, cancellationToken: ct);
+            if (doc.RootElement.TryGetProperty("results", out var results) && results.ValueKind == JsonValueKind.Array)
+                return FormatResultsFromArray(results, "title", "url", "snippet", maxResults);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
+        {
+            // Invalid JSON or unexpected result field types are provider errors, not agent failures.
+        }
+
+        return "Error: Keenable returned an unexpected response.";
     }
 
     private async Task<string> SearchBraveAsync(string query, int maxResults, CancellationToken ct)
@@ -175,7 +254,7 @@ public sealed class WebSearchTool : ITool, IDisposable
         return count > 0 ? sb.ToString() : "No results found.";
     }
 
-    private string? ResolveKey() => SecretResolver.Resolve(_config.ApiKey);
+    private string? ResolveKey() => SecretResolver.Resolve(_apiKeyRef);
 
     public void Dispose() => _http.Dispose();
 
