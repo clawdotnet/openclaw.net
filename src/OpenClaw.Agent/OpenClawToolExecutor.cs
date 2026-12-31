@@ -657,6 +657,12 @@ public sealed class OpenClawToolExecutor
         var toolTimedOut = false;
         var afterHookCtx = hookCtx;
         var dispatchStarted = false;
+        void MarkDispatched()
+        {
+            if (!dispatchStarted)
+                turnCtx.BeginHarnessToolDispatch();
+            dispatchStarted = true;
+        }
         try
         {
             var substitution = await _sentinelSubstitution.SubstituteAsync(new SentinelSubstitutionContext
@@ -676,20 +682,20 @@ public sealed class OpenClawToolExecutor
             {
                 using var actionTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 if (_toolTimeoutSeconds > 0) actionTimeout.CancelAfter(TimeSpan.FromSeconds(_toolTimeoutSeconds));
-                dispatchStarted = true;
+                MarkDispatched();
                 result = await durableTool.ExecuteWithIdempotencyAsync(executionArgsJson, action.Id,
                     new ToolExecutionContext { Session = session, TurnContext = turnCtx, IdempotencyKey = action.Id, McpCallerCredentialContext = callerCredentialContext }, actionTimeout.Token);
             }
             else if (onDelta is not null && tool is IStreamingTool streamingTool)
             {
-                dispatchStarted = true;
+                MarkDispatched();
                 result = await ExecuteStreamingToolCollectAsync(streamingTool, executionArgsJson, onDelta, ct);
             }
             else if ((_metaInvokeExecutor is not null || _contextualMetaInvokeExecutor is not null) &&
                 string.Equals(tool.Name, "meta_invoke", StringComparison.Ordinal) &&
                 TryGetMetaInvokeArguments(executionArgsJson, out var requestedSkill, out var requestedInput))
             {
-                using var parentAttribution = HarnessIdentityCapture.LinkChildWork(session, turnCtx.HarnessTurnId);
+                using var parentAttribution = HarnessIdentityCapture.LinkChildWork(session, turnCtx);
                 result = _contextualMetaInvokeExecutor is not null
                     ? await _contextualMetaInvokeExecutor(session, requestedSkill!, requestedInput, ct, callerCredentialContext)
                     : await _metaInvokeExecutor!(session, requestedSkill!, requestedInput, ct);
@@ -703,7 +709,7 @@ public sealed class OpenClawToolExecutor
                 }
             }
             else
-                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct, callerCredentialContext, () => dispatchStarted = true);
+                result = await ExecuteToolWithRoutingAsync(tool, executionArgsJson, session, turnCtx, ct, callerCredentialContext, MarkDispatched);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -831,6 +837,7 @@ public sealed class OpenClawToolExecutor
             sw.Elapsed,
             resultBytes,
             ct);
+        var auditOrdinal = turnCtx.NextHarnessAuditOrdinal();
         _auditLog?.Record(new ToolAuditEntry
         {
             TimestampUtc = DateTimeOffset.UtcNow,
@@ -842,6 +849,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             DurationMs = sw.Elapsed.TotalMilliseconds,
             Failed = toolFailed,
             TimedOut = toolTimedOut,
@@ -856,6 +864,8 @@ public sealed class OpenClawToolExecutor
             GovernanceEvaluationMs = governanceDecision.EvaluationMs,
             GovernanceUnavailable = governanceDecision.IsUnavailable
         });
+        if (dispatchStarted)
+            turnCtx.CompleteHarnessToolDispatch();
         _logger?.LogDebug("[{CorrelationId}] Tool {Tool} completed in {Duration}ms ok={Ok}",
             turnCtx.CorrelationId,
             tool.Name,
@@ -883,6 +893,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             ToolName = toolName,
             Arguments = persistedArgsJson,
             Result = result,
@@ -1085,6 +1096,7 @@ public sealed class OpenClawToolExecutor
         string result,
         GovernanceDecision decision)
     {
+        var auditOrdinal = turnCtx.NextHarnessAuditOrdinal();
         _auditLog?.Record(new ToolAuditEntry
         {
             TimestampUtc = DateTimeOffset.UtcNow,
@@ -1096,6 +1108,7 @@ public sealed class OpenClawToolExecutor
             HarnessSnapshotId = turnCtx.HarnessSnapshotId,
             HarnessTurnId = turnCtx.HarnessTurnId,
             HarnessInvocationId = invocationId,
+            HarnessAuditOrdinal = auditOrdinal,
             DurationMs = 0,
             Failed = true,
             TimedOut = false,
