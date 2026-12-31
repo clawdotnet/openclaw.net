@@ -1,5 +1,7 @@
 # Learning Proposals
 
+[Diagnosing repeated read failures](HARNESS_LESSONS.md) explains how to request a scoped proposal, review contrary evidence and withdraw a lesson.
+
 OpenClaw.NET uses Learning Proposals to turn repeated operator behavior into reviewable suggestions. The learning loop is intentionally review-first: it can create proposals, metadata, previews, and audit feedback, but durable behavior changes only after an operator approves them.
 
 Learning proposals are designed for:

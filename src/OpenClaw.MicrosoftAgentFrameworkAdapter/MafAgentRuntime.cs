@@ -187,12 +187,20 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
     public CircuitState CircuitBreakerState => _llmExecutionService.DefaultCircuitState;
 
-    public string? CurrentHarnessSnapshotId => _harnessIdentity?.CurrentSnapshotId;
+    public string? CurrentHarnessSnapshotId
+    {
+        get
+        {
+            RetireInactiveLesson();
+            return _harnessIdentity?.CurrentSnapshotId;
+        }
+    }
 
     public IReadOnlyList<string> LoadedSkillNames
     {
         get
         {
+            RetireInactiveLesson();
             lock (_skillGate)
             {
                 return _loadedSkillNames;
@@ -204,6 +212,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
     {
         get
         {
+            RetireInactiveLesson();
             lock (_skillGate)
             {
                 return _loadedSkills;
@@ -316,6 +325,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
         using var activity = _telemetry.StartRunActivity("Agent.Maf.RunAsync", session, _runtimeState);
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
+        RetireInactiveLesson();
         var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
         var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
         using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
@@ -563,6 +573,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
         using var activity = _telemetry.StartRunActivity("Agent.Maf.RunStreamingAsync", session, _runtimeState);
         _goalService?.BeginTurn(session.Id);
         var resolvedCorrelationId = ResolveCorrelationId(correlationId);
+        RetireInactiveLesson();
         var contractBudgetRejected = TryRejectContractBudget(session, out var contractBudgetMessage);
         var sessionBudgetRejected = _sessionTokenBudget > 0 && session.GetTotalTokens() >= _sessionTokenBudget;
         using var attribution = contractBudgetRejected || sessionBudgetRejected ? null : _harnessIdentity?.Begin(session, "turn", ct);
@@ -907,6 +918,7 @@ public sealed class MafAgentRuntime : IAgentRuntime
 
     private string GetSystemPrompt(Session session, string? userMessage = null)
     {
+        RetireInactiveLesson();
         if (_toolExecutor.GetAudienceProfile(session) is { IncludePrivateContext: false })
         {
             var publicPrompt = AgentSystemPromptBuilder.ApplyResponseMode(
@@ -3798,6 +3810,14 @@ public sealed class MafAgentRuntime : IAgentRuntime
             _harnessHooks!.Select(static hook => hook.GetType().FullName ?? hook.GetType().Name).ToArray(),
             _harnessSettings!);
 
+    private void RetireInactiveLesson()
+    {
+        if (_skillsConfig?.InactiveLesson() is not { } expired || !_loadedSkills.Contains(expired))
+            return;
+        // Rebuild from the current catalog under the same generation lock as ordinary reloads.
+        _harnessIdentity?.Update(() => ApplySkillsCore(_loadedSkills), CaptureHarnessDefinition);
+    }
+
     private void ApplySkills(IReadOnlyList<SkillDefinition> skills)
     {
         if (_harnessIdentity is { } capture)
@@ -3810,6 +3830,8 @@ public sealed class MafAgentRuntime : IAgentRuntime
     {
         lock (_skillGate)
         {
+            if (_skillsConfig?.InactiveLesson() is { } expired)
+                skills = skills.Where(s => !ReferenceEquals(s, expired)).ToArray();
             var promptVisibleSkills = _metaSkillsEnabled
                 ? skills
                 : skills.Where(static skill => skill.Kind != SkillKind.Meta).ToArray();

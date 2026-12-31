@@ -10,16 +10,23 @@ using static OpenClaw.Core.Models.HarnessApplicationStates;
 
 namespace OpenClaw.Gateway;
 
-internal sealed class HarnessDeploymentConflictException(string message) : Exception(message);
+internal sealed class HarnessDeploymentConflictException(string message) : Exception(message)
+{
+    /// <summary>The evidence could not be read, which says nothing about whether it is still valid.</summary>
+    internal bool EvidenceUnreadable { get; init; }
+}
 
 /// <summary>Persist operator intent separately from activation. Only cold startup installs a version.</summary>
 internal sealed class HarnessDeploymentService(
     GatewayConfig config, LearningService learning, HarnessCandidateValidationService validation,
-    EvidenceBundleService evidence, GovernanceLedgerService ledger, ILogger<HarnessDeploymentService>? logger = null)
+    EvidenceBundleService evidence, GovernanceLedgerService ledger, ILogger<HarnessDeploymentService>? logger = null,
+    HarnessLessonService? lessons = null)
 {
     private readonly HarnessDeploymentJournal _journal = new(config.Memory.StoragePath);
     private static readonly SemaphoreSlim Gate = new(1, 1);
     internal static readonly TimeSpan ReviewLifetime = TimeSpan.FromHours(24);
+    // An applied lesson whose evidence could not be read at this startup. The original harness is running.
+    private string? _suspendedId;
 
     internal GatewayConfig RuntimeConfig { get; } = config.Learning.HarnessApplyEnabled
         ? config.CopyForHarnessDeployment() : config;
@@ -38,13 +45,13 @@ internal sealed class HarnessDeploymentService(
             using var lease = _journal.Lock();
             var versions = _journal.Read().ToArray();
             var current = versions.SingleOrDefault(v => v.ProposalId == id);
-            if (rollback && current is { Application.State: not Applied })
+            if (rollback && current is not null && (current.Application.State != Applied || current.ProposalId == _suspendedId))
                 return await CancelAsync(current, runtime, actor, reason, ct);
 
             var proposal = await ApprovedAsync(id, ct);
             if (current is not null)
             {
-                if (!rollback && (current.Application.Approval != approval || current.Application.State is Reverting or RolledBack))
+                if (!rollback && (current.Application.Approval != approval || current.Application.State is Reverting or RolledBack or Retired))
                     throw new HarnessDeploymentConflictException("A different deployment decision already exists.");
                 if (rollback)
                 {
@@ -63,13 +70,15 @@ internal sealed class HarnessDeploymentService(
             }
 
             if (rollback || approval is null || proposal.HarnessApplication is not null ||
-                versions.Any(v => v.Application.State != RolledBack))
+                versions.Any(v => v.Application.State is not (RolledBack or Retired)))
                 throw new HarnessDeploymentConflictException("Expected one new deployment and no other active version.");
 
             var target = BoundEdit(proposal, approval);
             CheckReviewAge(proposal);
             await VerifyAsync(proposal, approval, runtime, ct);
             var before = await ReadSourceAsync(target, ct);
+            if (proposal.HarnessEvolution!.Lesson is not null && before is not null)
+                throw new HarnessDeploymentConflictException("Lessons require an unclaimed skill name.");
             var after = Materialize(target);
             if (runtime.CurrentHarnessSnapshotId != approval.BaseSnapshotId)
                 throw new HarnessDeploymentConflictException("The active harness changed during validation.");
@@ -85,13 +94,13 @@ internal sealed class HarnessDeploymentService(
         }
     }
 
-    // Staged and blocked versions never replaced the running harness. The journal alone is enough to cancel one,
+    // Staged, blocked and suspended versions are not part of the running harness. The journal alone is enough to cancel one,
     // so a missing or damaged proposal cannot leave it open.
     private async Task<LearningProposal> CancelAsync(HarnessVersion version, IAgentRuntime runtime, string? actor,
         string? reason, CancellationToken ct)
     {
         var receipt = version.Application;
-        if (receipt.State is Staged or Blocked)
+        if (receipt.State is Staged or Blocked or Applied)
         {
             receipt = receipt with
             {
@@ -144,7 +153,7 @@ internal sealed class HarnessDeploymentService(
         try
         {
             using var lease = _journal.Lock();
-            return _journal.Read().Any(v => v.Application.State != RolledBack);
+            return _journal.Read().Any(v => v.Application.State is not (RolledBack or Retired));
         }
         catch (Exception ex) when (IsJournalFault(ex))
         {
@@ -174,12 +183,12 @@ internal sealed class HarnessDeploymentService(
         }
 
         using var lease = opened;
-        foreach (var finished in versions.Where(v => v.Application.State == RolledBack))
+        foreach (var finished in versions.Where(v => v.Application.State is RolledBack or Retired))
         {
             if (await learning.GetAsync(finished.ProposalId, ct) is { } old && old.HarnessApplication != finished.Application)
                 await learning.SaveApplicationAsync(old, finished.Application, ct);
         }
-        if (versions.SingleOrDefault(v => v.Application.State != RolledBack) is not { } version)
+        if (versions.SingleOrDefault(v => v.Application.State is not (RolledBack or Retired)) is not { } version)
             return;
         if (!Enabled)
             throw new HarnessDeploymentConflictException("Roll back the staged or active deployment before disabling harness application.");
@@ -191,14 +200,27 @@ internal sealed class HarnessDeploymentService(
             return;
         }
 
+        // Without the analyzer the lesson cannot be verified, and retiring it would be permanent.
+        if (receipt.State == Applied && (lessons is null || !config.Learning.HarnessAnalyzerEnabled) &&
+            await learning.GetAsync(version.ProposalId, ct) is { HarnessEvolution.Lesson: { } applied } &&
+            applied.ExpiresAtUtc > DateTimeOffset.UtcNow)
+            throw new HarnessDeploymentConflictException("Roll back the applied lesson before disabling harness analysis.");
+
         LearningProposal? proposal = null;
         HarnessCandidateEdit edit;
+        Func<bool>? lessonIsValid = null;
         try
         {
             proposal = await ApprovedAsync(version.ProposalId, ct);
             edit = BoundEdit(proposal, receipt.Approval);
             if (receipt.State is not (Staged or Applied or Blocked))
                 throw new HarnessDeploymentConflictException("Invalid deployment state.");
+            if (proposal.HarnessEvolution!.Lesson is { } lesson)
+            {
+                if (receipt.State == Blocked)
+                    throw new HarnessDeploymentConflictException("A lesson that failed verification cannot be restored.");
+                lessonIsValid = lessons?.Watch(lesson, receipt.ApplyLedgerId);
+            }
             if (receipt.State == Staged)
                 CheckReviewAge(proposal);
             await CheckDecisionAsync(proposal.Id, receipt.ApplyLedgerId, receipt.Approval, false, ct);
@@ -213,7 +235,15 @@ internal sealed class HarnessDeploymentService(
             else
                 logger?.LogError("Harness version {ProposalId} could not be verified in state {State}. Running the original harness: {Reason}",
                     version.ProposalId, receipt.State, ex.Message);
-            if (receipt.State == Applied)
+            // Do not record a final state for evidence that may be readable at the next startup.
+            if (ex.EvidenceUnreadable && receipt.State == Applied)
+                _suspendedId = version.ProposalId;
+            else if (receipt.State is Applied or Blocked && proposal is not null && await CanRetireLessonAsync(proposal, version, runtime, ct))
+            {
+                receipt = receipt with { State = Retired, RestoredSnapshotId = runtime.CurrentHarnessSnapshotId };
+                _journal.Commit(version with { Application = receipt });
+            }
+            else if (receipt.State == Applied)
             {
                 receipt = receipt with { State = Blocked };
                 _journal.Commit(version with { Application = receipt });
@@ -223,6 +253,7 @@ internal sealed class HarnessDeploymentService(
             return;
         }
 
+        config.Skills.LessonIsValid = lessonIsValid;
         Install(edit);
         await runtime.ReloadSkillsAsync(ct);
         CheckActivated(edit, version, runtime);
@@ -253,6 +284,23 @@ internal sealed class HarnessDeploymentService(
         }
         if (await learning.GetAsync(version.ProposalId, ct) is { } proposal)
             await learning.SaveApplicationAsync(proposal, receipt, ct);
+    }
+
+    // Never restore a lesson after its evidence, authority, base or lifetime has lapsed.
+    private async Task<bool> CanRetireLessonAsync(LearningProposal proposal, HarnessVersion version, IAgentRuntime runtime, CancellationToken ct)
+    {
+        if (proposal.HarnessEvolution is not { Lesson: not null, Candidate.Payload.Edits: [{ } edit] })
+            return false;
+        try
+        {
+            await CheckSourceAsync(edit, version, ct);
+            CheckRestored(version, runtime);
+            return true;
+        }
+        catch (HarnessDeploymentConflictException)
+        {
+            return false;
+        }
     }
 
     private async Task CheckSourceAsync(HarnessCandidateEdit edit, HarnessVersion version, CancellationToken ct)
@@ -319,6 +367,15 @@ internal sealed class HarnessDeploymentService(
                 throw new HarnessDeploymentConflictException("A signed, accepted sealed evaluation is required.");
             return;
         }
+
+        if (proposal.HarnessEvolution.Lesson is not null)
+        {
+            if (lessons is null)
+                throw new HarnessDeploymentConflictException("Lesson verification is disabled.");
+            await lessons.VerifyAsync(proposal, approval, runtime, key, ct);
+        }
+        else if (candidate.Payload.Edits[0].Skill!.Name.StartsWith(Diagnosis.HarnessDiagnosis.Prefix, StringComparison.Ordinal))
+            throw new HarnessDeploymentConflictException("Missing managed lesson evidence.");
 
         var snapshot = await validation.LoadSnapshotAsync(approval.BaseSnapshotId, ct);
         if (snapshot is null || !HarnessCandidateValidationService.ContainsInput(snapshot,
@@ -460,7 +517,9 @@ internal sealed class HarnessDeploymentService(
         }
         if (!HarnessSnapshotBuilder.IsWellFormedId(runtime.CurrentHarnessSnapshotId) ||
             config.Skills.DeployedSkill is not { } deployed || deployed.Name != edit.Skill!.Name ||
-            !runtime.LoadedSkills.Contains(deployed) || version.After != edit.Skill.Markdown)
+            (!runtime.LoadedSkills.Contains(deployed) &&
+             !(version.Application.State == Applied && config.Skills.InactiveLesson() == deployed &&
+               !runtime.LoadedSkills.Any(s => s.Name == deployed.Name))) || version.After != edit.Skill.Markdown)
             throw new HarnessDeploymentConflictException("The deployed skill is no longer active.");
     }
 

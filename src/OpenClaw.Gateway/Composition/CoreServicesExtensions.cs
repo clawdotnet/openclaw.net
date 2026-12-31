@@ -121,6 +121,8 @@ internal static class CoreServicesExtensions
             });
             if (archiveEnabled)
                 services.AddSingleton<HarnessEvidenceArchiveService>();
+            if (archiveEnabled && config.Learning.HarnessAnalyzerEnabled)
+                services.AddSingleton<HarnessLessonService>();
             services.AddHostedService<HarnessEvidenceRetentionWorker>();
         }
 

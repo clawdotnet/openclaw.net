@@ -4,6 +4,7 @@ using OpenClaw.Core.Abstractions;
 using OpenClaw.Core.Http;
 using OpenClaw.Core.Plugins;
 using OpenClaw.Core.Security;
+using OpenClaw.Core.Observability;
 
 namespace OpenClaw.Agent.Tools;
 
@@ -53,16 +54,16 @@ public sealed class WebSearchTool : ITool, IDisposable
                 "tavily" => await SearchTavilyAsync(query, maxResults, ct),
                 "brave" => await SearchBraveAsync(query, maxResults, ct),
                 "searxng" => await SearchSearxngAsync(query, maxResults, ct),
-                _ => $"Error: Unsupported search provider '{_config.Provider}'. Use tavily, brave, or searxng."
+                _ => ToolReadReport.Failed($"Error: Unsupported search provider '{_config.Provider}'. Use tavily, brave, or searxng.")
             };
         }
         catch (HttpRequestException ex)
         {
-            return $"Error: Search request failed — {ex.Message}";
+            return ToolReadReport.Failed($"Error: Search request failed — {ex.Message}");
         }
         catch (TaskCanceledException)
         {
-            return "Error: Search request timed out.";
+            return ToolReadReport.TimedOut("Error: Search request timed out.");
         }
     }
 
