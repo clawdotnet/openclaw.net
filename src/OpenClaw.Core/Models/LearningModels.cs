@@ -11,6 +11,8 @@ public sealed class LearningConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessIdentityEnabled { get; set; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool HarnessApplyEnabled { get; set; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool HarnessEvidenceArchiveEnabled { get; set; }
     public string? HarnessEvaluatorPublicKey { get; set; }
     public HarnessCandidateEvaluationSpec? HarnessCandidateEvaluation { get; set; }
@@ -261,6 +263,8 @@ public sealed class LearningProposal
     public string? ManagedSkillPath { get; init; }
     public ManagedLearningSkillMetadata? ManagedSkillMetadata { get; init; }
     public Dictionary<string, string> Metadata { get; init; } = new(StringComparer.Ordinal);
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public HarnessApplication? HarnessApplication { get; init; }
     public HarnessEvolutionProposal? HarnessEvolution { get; init; }
     public IReadOnlyList<string> SourceSessionIds { get; init; } = [];
     public IReadOnlyList<string> SourceTurnIds { get; init; } = [];

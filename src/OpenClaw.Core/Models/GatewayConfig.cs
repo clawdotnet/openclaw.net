@@ -8,6 +8,14 @@ namespace OpenClaw.Core.Models;
 /// </summary>
 public sealed class GatewayConfig
 {
+    // Keep the runtime overlay out of the configuration persisted by admin operations.
+    internal GatewayConfig CopyForHarnessDeployment()
+    {
+        var runtime = (GatewayConfig)MemberwiseClone();
+        runtime.Memory = Memory.CopyWithIndependentRecall();
+        return runtime;
+    }
+
     public string BindAddress { get; set; } = "127.0.0.1";
     public int Port { get; set; } = 18789;
     public string? AuthToken { get; set; }
@@ -218,6 +226,13 @@ public sealed class PromptCacheTraceConfig
 
 public sealed class MemoryConfig
 {
+    internal MemoryConfig CopyWithIndependentRecall()
+    {
+        var copy = (MemoryConfig)MemberwiseClone();
+        copy.Recall = new MemoryRecallConfig { Enabled = Recall.Enabled, MaxNotes = Recall.MaxNotes, MaxChars = Recall.MaxChars };
+        return copy;
+    }
+
     public bool RegressionCaptureEnabled { get; set; }
     public int RegressionCaptureMaxFiles { get; set; } = 100;
 

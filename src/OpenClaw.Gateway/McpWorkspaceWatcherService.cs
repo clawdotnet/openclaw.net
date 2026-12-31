@@ -28,6 +28,7 @@ internal sealed class McpWorkspaceWatcherService : IMcpWorkspaceReloadTrigger, I
         SingleWriter = false
     });
     private readonly object _gate = new();
+    private readonly TaskCompletionSource _initialLoad = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? _reloadLoopCts;
     private Task? _reloadLoopTask;
     private bool _started;
@@ -51,6 +52,9 @@ internal sealed class McpWorkspaceWatcherService : IMcpWorkspaceReloadTrigger, I
         _enabled = enabled;
     }
 
+    /// <summary>Completes after the first workspace load attempt, including a failed or disabled one.</summary>
+    internal Task InitialLoad => _initialLoad.Task;
+
     public void TriggerReload()
     {
         if (_enabled)
@@ -62,6 +66,8 @@ internal sealed class McpWorkspaceWatcherService : IMcpWorkspaceReloadTrigger, I
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_enabled)
+                _initialLoad.TrySetResult();
             if (!_enabled || _started)
                 return;
 
@@ -74,6 +80,8 @@ internal sealed class McpWorkspaceWatcherService : IMcpWorkspaceReloadTrigger, I
             McpJsonRelativePaths.Any(relativePath => File.Exists(Path.Combine(_workspacePath, relativePath)));
         if (hasWorkspaceFile || _configStore is not null)
             TriggerReload();
+        else
+            _initialLoad.TrySetResult();
     }
 
     public void Dispose()
@@ -151,6 +159,7 @@ internal sealed class McpWorkspaceWatcherService : IMcpWorkspaceReloadTrigger, I
             {
                 _logger.LogError(ex, "Workspace MCP reload failed.");
             }
+            _initialLoad.TrySetResult();
         }
     }
 

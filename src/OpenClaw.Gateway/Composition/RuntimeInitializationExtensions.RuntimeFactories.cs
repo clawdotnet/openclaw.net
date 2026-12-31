@@ -384,6 +384,31 @@ internal static partial class RuntimeInitializationExtensions
         });
     }
 
+    private static async Task<List<SkillDefinition>> FinishAgentInitializationAsync(
+        RuntimeServices services, HarnessDeploymentService? deployment, IAgentRuntime agentRuntime,
+        List<SkillDefinition> skills, SkillArtifactRuntime artifactRuntime, CancellationToken ct)
+    {
+        if (deployment is not null)
+        {
+            await deployment.ActivateAsync(agentRuntime, ct);
+            if (deployment.RuntimeConfig.Skills.DeployedSkill is not null)
+            {
+                skills = [.. agentRuntime.LoadedSkills];
+                artifactRuntime.ReplaceSkills(skills);
+            }
+        }
+        if (agentRuntime is AgentRuntime concreteRuntime)
+        {
+            services.CommandProcessor.SetCompactCallback(async (session, ct) =>
+            {
+                await concreteRuntime.CompactHistoryAsync(session, ct);
+                return session.History.Count;
+            });
+        }
+
+        return skills;
+    }
+
     private static MiddlewarePipeline CreateMiddlewarePipeline(
         GatewayConfig config,
         ILoggerFactory loggerFactory,
