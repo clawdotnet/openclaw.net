@@ -53,6 +53,8 @@ Use this map when turning the Markdown docs into a documentation website. It kee
 | Integrations | Microsoft Agent Framework | [integrations/microsoft-agent-framework.md](integrations/microsoft-agent-framework.md) |
 | Integrations | Floo (remote MCP server) | [integrations/floo.md](integrations/floo.md) |
 | Integrations | Floo (remote MCP server, zh-CN) | [zh-CN/integrations/floo.md](zh-CN/integrations/floo.md) |
+| Integrations | Magic Hour (remote MCP server) | [integrations/magic-hour.md](integrations/magic-hour.md) |
+| Integrations | Magic Hour (remote MCP server, zh-CN) | [zh-CN/integrations/magic-hour.md](zh-CN/integrations/magic-hour.md) |
 | Integrations | Workflow Backends | [workflow-backends.md](workflow-backends.md) |
 | Integrations | Enterprise Channels (Feishu/DingTalk/WeCom) | [ENTERPRISE_CHANNELS.md](ENTERPRISE_CHANNELS.md) |
 | Integrations | Microsoft Teams | [TEAMS_SETUP.md](TEAMS_SETUP.md) |
