@@ -43,7 +43,7 @@ If you run the gateway as a service, inject the full `Bearer <key>` value as `MA
 
 To let an agent look up models and prices without a key, add a second server with `"Url": "https://api.martllm.com/mcp/public"` and no `Headers`.
 
-For keyless-only use, disable the `martllm` entry (or leave it out) and keep only the public server. An enabled server whose `env:` header names an unset variable stops MCP loading for every configured server, so the keyed entry must not stay enabled without `MARTLLM_AUTHORIZATION`:
+For keyless-only use, disable the `martllm` entry (or leave it out) and keep only the public server. An enabled server whose `env:` header names an unset variable makes the gateway fail to start (the MCP registry rethrows the error and runtime initialization does not catch it), so the keyed entry must not stay enabled without `MARTLLM_AUTHORIZATION`:
 
 ```json
 {
@@ -65,6 +65,8 @@ For keyless-only use, disable the `martllm` entry (or leave it out) and keep onl
 }
 ```
 
+With this configuration the agent-visible names come from the `martllm_public` server ID: `martllm_public_list_models`, `martllm_public_get_model` and `martllm_public_quote`. Balance and job tools exist only on the keyed `martllm` entry.
+
 ## Approvals and spending
 
 - MartLLM balances are prepaid. Tools that make something spend from the balance of the key's account. Give the gateway its own key and set a spending limit and a daily cap on it (Dashboard > Keys > Limits); a request over the cap is refused and nothing is charged.
@@ -73,7 +75,9 @@ For keyless-only use, disable the `martllm` entry (or leave it out) and keep onl
 - A saved admin settings snapshot (the dashboard Settings page) is applied over the configuration file at startup, including `RequireToolApproval` and `AutonomyMode`. If you have saved admin settings before, change the approval setting there as well, and check the effective value before exposing spending tools; supervised mode still asks for approval.
 - Ask the agent to call `martllm_quote` first: it returns the corrected request and its price in US dollars without making anything.
 
-After configuring approvals, restart the gateway and check its tool list. OpenClaw.NET discovers the server's tools and prefixes their agent-visible names with `martllm_` for this configuration. For example, look for `martllm_list_models`, `martllm_quote`, `martllm_balance`, and `martllm_get_job`.
+After configuring approvals, restart the gateway and check its tool list. OpenClaw.NET discovers the server's tools and prefixes their agent-visible names with `martllm_` for this configuration. For example, look for `martllm_list_models`, `martllm_quote`, `martllm_balance`, and `martllm_get_job`. In the keyless-only setup above, look for the `martllm_public_` names instead.
+
+Videos, music and 3D models are jobs: the start tool returns a job id, and `martllm_wait_job` or `martllm_get_job` returns the file link when the job ends.
 
 ## Example prompts
 
@@ -84,9 +88,8 @@ After configuring approvals, restart the gateway and check its tool list. OpenCl
 ## Limitations
 
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a MartLLM API key.
-- If `MARTLLM_AUTHORIZATION` is unset while the `martllm` entry is enabled, header resolution throws and MCP tool loading stops for every configured server; set the variable before starting the gateway, or disable the entry as shown above.
+- If `MARTLLM_AUTHORIZATION` is unset while the `martllm` entry is enabled, header resolution throws and the gateway fails to start; set the variable before starting the gateway, or disable the entry as shown above.
 
 ## Verification
 
-This guide was checked against MartLLM's live MCP server (`tools/list`, and a keyless `quote` on `/mcp/public` that made nothing) and against OpenClaw.NET's MCP and admin settings code (`McpServerToolRegistry`, `AdminSettingsService`). It has not yet been run end to end through an OpenClaw.NET gateway, so treat the setup as unverified until it has.
-- Videos, music and 3D models are jobs: the start tool returns a job id, and `martllm_wait_job` or `martllm_get_job` returns the file link when the job ends.
+This guide was checked against MartLLM's live MCP server (`tools/list`, and a keyless `quote` on `/mcp/public` that made nothing) and against OpenClaw.NET's MCP and admin settings code (`McpServerToolRegistry`, `AdminSettingsService`, `RuntimeInitializationExtensions`). It has not yet been run end to end through an OpenClaw.NET gateway, so treat the setup as unverified until it has.

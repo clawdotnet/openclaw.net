@@ -43,7 +43,7 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 
 如果希望 Agent 无需密钥即可查询模型和价格，可再添加一个服务器，使用 `"Url": "https://api.martllm.com/mcp/public"`，且不设置 `Headers`。
 
-如果只使用免密钥端点，请禁用 `martllm` 条目（或不添加它），只保留公共服务器。已启用的服务器若在 `env:` 请求头中引用了未设置的变量，会使所有已配置服务器的 MCP 加载停止，因此在未设置 `MARTLLM_AUTHORIZATION` 时，不要让带密钥的条目保持启用：
+如果只使用免密钥端点，请禁用 `martllm` 条目（或不添加它），只保留公共服务器。已启用的服务器若在 `env:` 请求头中引用了未设置的变量，会导致网关无法启动（MCP 注册表会重新抛出该错误，运行时初始化不会捕获它），因此在未设置 `MARTLLM_AUTHORIZATION` 时，不要让带密钥的条目保持启用：
 
 ```json
 {
@@ -65,6 +65,8 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 }
 ```
 
+在此配置下，Agent 可见名称来自 `martllm_public` 服务器 ID：`martllm_public_list_models`、`martllm_public_get_model` 和 `martllm_public_quote`。余额和任务类工具只存在于带密钥的 `martllm` 条目中。
+
 ## 审批与花费
 
 - MartLLM 余额为预付费。生成内容的工具会从该密钥所属账户的余额中扣费。请为网关单独创建一个密钥，并为它设置花费上限和每日上限（Dashboard > Keys > Limits）；超出上限的请求会被拒绝，且不会扣费。
@@ -73,7 +75,9 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 - 已保存的管理设置快照（控制台的 Settings 页面）会在启动时覆盖配置文件中的设置，包括 `RequireToolApproval` 和 `AutonomyMode`。如果之前保存过管理设置，请同时在那里修改审批设置，并在开放花费类工具之前确认实际生效的值；受监督模式仍会要求审批。
 - 让 Agent 先调用 `martllm_quote`：它返回修正后的请求及其美元价格，不会生成任何内容。
 
-配置好审批后，重启网关并检查其工具列表。在此配置下，OpenClaw.NET 会发现该服务器的工具，并为其 Agent 可见名称加上 `martllm_` 前缀。例如，可以查找 `martllm_list_models`、`martllm_quote`、`martllm_balance` 和 `martllm_get_job`。
+配置好审批后，重启网关并检查其工具列表。在此配置下，OpenClaw.NET 会发现该服务器的工具，并为其 Agent 可见名称加上 `martllm_` 前缀。例如，可以查找 `martllm_list_models`、`martllm_quote`、`martllm_balance` 和 `martllm_get_job`。如果使用上文的仅免密钥配置，请改为查找 `martllm_public_` 开头的名称。
+
+视频、音乐和 3D 模型以任务方式运行：启动工具返回任务 id，任务结束时 `martllm_wait_job` 或 `martllm_get_job` 会返回文件链接。
 
 ## 示例提示词
 
@@ -84,9 +88,8 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 ## 限制
 
 - 此配置中的服务器条目不得启用 `DelegatedCredentials`：委托会替换静态的 `Authorization` 请求头，因此使用 MartLLM API 密钥时请保持禁用（默认值）。
-- 如果在 `martllm` 条目启用时未设置 `MARTLLM_AUTHORIZATION`，请求头解析会抛出异常，所有已配置服务器的 MCP 工具加载都会停止；请在启动网关前设置该变量，或按上文所示禁用该条目。
+- 如果在 `martllm` 条目启用时未设置 `MARTLLM_AUTHORIZATION`，请求头解析会抛出异常，网关将无法启动；请在启动网关前设置该变量，或按上文所示禁用该条目。
 
 ## 验证
 
-本指南已对照 MartLLM 的在线 MCP 服务器（`tools/list`，以及在 `/mcp/public` 上一次不生成任何内容的免密钥 `quote`）和 OpenClaw.NET 的 MCP 与管理设置代码（`McpServerToolRegistry`、`AdminSettingsService`）进行检查。尚未通过 OpenClaw.NET 网关进行端到端运行，在完成之前请将此配置视为未经验证。
-- 视频、音乐和 3D 模型以任务方式运行：启动工具返回任务 id，任务结束时 `martllm_wait_job` 或 `martllm_get_job` 会返回文件链接。
+本指南已对照 MartLLM 的在线 MCP 服务器（`tools/list`，以及在 `/mcp/public` 上一次不生成任何内容的免密钥 `quote`）和 OpenClaw.NET 的 MCP 与管理设置代码（`McpServerToolRegistry`、`AdminSettingsService`、`RuntimeInitializationExtensions`）进行检查。尚未通过 OpenClaw.NET 网关进行端到端运行，在完成之前请将此配置视为未经验证。
