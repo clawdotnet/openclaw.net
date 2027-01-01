@@ -72,7 +72,8 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 - MartLLM 余额为预付费。生成内容的工具会从该密钥所属账户的余额中扣费。请为网关单独创建一个密钥，并为它设置花费上限和每日上限（Dashboard > Keys > Limits）；超出上限的请求会被拒绝，且不会扣费。
 - 静态请求头代表该密钥服务于所有被允许的调用方，它不是按用户区分的凭据。
 - 在开放会花费余额的工具之前，请将 `OpenClaw:Tooling:RequireToolApproval` 设为 `true`，并将每个已启用的花费类工具的 Agent 可见名称**追加**到 `OpenClaw:Tooling:ApprovalRequiredTools`。例如 `martllm_generate_image`、`martllm_edit_image`、`martllm_image_to_video`、`martllm_start_video`、`martllm_start_videos`、`martllm_start_music`、`martllm_make_speech` 和 `martllm_start_3d`。向 MartLLM 以外发布或发送内容的工具（例如 `martllm_publish_to` 和 `martllm_vault_call`）也应加入该列表。请检查完整的工具列表，并保留现有的审批条目。默认的受监督列表不会自动覆盖 MartLLM 工具。
-- 已保存的管理设置快照（控制台的 Settings 页面）会在启动时覆盖配置文件中的设置，包括 `RequireToolApproval` 和 `AutonomyMode`。如果之前保存过管理设置，请同时在那里修改审批设置，并在开放花费类工具之前确认实际生效的值；受监督模式仍会要求审批。
+- 保存的管理设置会在网关启动时覆盖配置文件中的 `RequireToolApproval` 和 `AutonomyMode`。如果之前保存过设置，请在控制台的 Settings 页面同步更新审批设置，并在开放付费工具前确认实际生效的值。 受监督模式也会启用工具审批，但仍需将付费工具加入审批列表。
+- 如果每次付费或发布都需要单独确认，请使用一次性审批，并先撤销适用于该工具的可复用授权。会话授权或针对特定发送者的限时授权可能会自动批准同一工具的后续调用，即使参数或价格发生变化。
 - 让 Agent 先调用 `martllm_quote`：它返回修正后的请求及其美元价格，不会生成任何内容。
 
 配置好审批后，重启网关并检查其工具列表。在此配置下，OpenClaw.NET 会发现该服务器的工具，并为其 Agent 可见名称加上 `martllm_` 前缀。例如，可以查找 `martllm_list_models`、`martllm_quote`、`martllm_balance` 和 `martllm_get_job`。如果使用上文的仅免密钥配置，请改为查找 `martllm_public_` 开头的名称。
@@ -87,6 +88,7 @@ export MARTLLM_AUTHORIZATION="Bearer ${MARTLLM_API_KEY:?Set MARTLLM_API_KEY to y
 
 ## 限制
 
+- 在会话中调用工具时，网关会向 MartLLM 发送工具参数，并在 MCP `_meta` 中附带 `userId`（已认证的用户 ID 或发送者 ID）和 `sessionId`。免密钥端点也会收到这些信息。请勿在询价时提交机密内容。
 - 此配置中的服务器条目不得启用 `DelegatedCredentials`：委托会替换静态的 `Authorization` 请求头，因此使用 MartLLM API 密钥时请保持禁用（默认值）。
 - 如果在 `martllm` 条目启用时未设置 `MARTLLM_AUTHORIZATION`，请求头解析会抛出异常，网关将无法启动；请在启动网关前设置该变量，或按上文所示禁用该条目。
 

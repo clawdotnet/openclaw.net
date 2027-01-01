@@ -72,7 +72,8 @@ With this configuration the agent-visible names come from the `martllm_public` s
 - MartLLM balances are prepaid. Tools that make something spend from the balance of the key's account. Give the gateway its own key and set a spending limit and a daily cap on it (Dashboard > Keys > Limits); a request over the cap is refused and nothing is charged.
 - The static header represents that key for every permitted caller; it is not a per-user credential.
 - Before exposing spending tools, set `OpenClaw:Tooling:RequireToolApproval` to `true` and **append** each enabled spending tool's agent-visible name to `OpenClaw:Tooling:ApprovalRequiredTools`. Examples include `martllm_generate_image`, `martllm_edit_image`, `martllm_image_to_video`, `martllm_start_video`, `martllm_start_videos`, `martllm_start_music`, `martllm_make_speech`, and `martllm_start_3d`. Tools that post or send outside MartLLM (for example `martllm_publish_to` and `martllm_vault_call`) also belong on the list. Review the complete tool list and keep your existing approval entries. The default supervised list does not automatically cover MartLLM tools.
-- A saved admin settings snapshot (the dashboard Settings page) is applied over the configuration file at startup, including `RequireToolApproval` and `AutonomyMode`. If you have saved admin settings before, change the approval setting there as well, and check the effective value before exposing spending tools; supervised mode still asks for approval.
+- Saved dashboard settings override `RequireToolApproval` and `AutonomyMode` at startup. If you have saved settings, update them on the Settings page too and check the effective values before enabling paid tools. Supervised mode also enables approval checks, but you still need to list the paid tools.
+- If every purchase or publication needs confirmation, revoke any matching reusable grants and approve one call at a time. A session or timed sender grant can approve another call to the same tool without a new prompt, even if the arguments or price change.
 - Ask the agent to call `martllm_quote` first: it returns the corrected request and its price in US dollars without making anything.
 
 After configuring approvals, restart the gateway and check its tool list. OpenClaw.NET discovers the server's tools and prefixes their agent-visible names with `martllm_` for this configuration. For example, look for `martllm_list_models`, `martllm_quote`, `martllm_balance`, and `martllm_get_job`. In the keyless-only setup above, look for the `martllm_public_` names instead.
@@ -87,6 +88,7 @@ Videos, music and 3D models are jobs: the start tool returns a job id, and `mart
 
 ## Limitations
 
+- In a session, the gateway sends tool arguments to MartLLM along with `userId` (authenticated user ID or sender ID) and `sessionId` in MCP `_meta`. This also applies to the keyless endpoint. Keep confidential material out of quote requests.
 - The server entry must not enable `DelegatedCredentials` for this setup: delegation replaces the static `Authorization` header, so leave it disabled (the default) when using a MartLLM API key.
 - If `MARTLLM_AUTHORIZATION` is unset while the `martllm` entry is enabled, header resolution throws and the gateway fails to start; set the variable before starting the gateway, or disable the entry as shown above.
 
