@@ -49,3 +49,15 @@ Add focused tests for behavior changes. Tests use xUnit and NSubstitute; use `Me
 - [Capability matrix](docs/CAPABILITY_MATRIX.md): supported capability and compatibility lanes.
 - [Security](SECURITY.md): security posture and public-bind requirements.
 - [Copilot instructions](.github/copilot-instructions.md): additional repository-wide agent guidance.
+
+## Runtime change review
+
+Keep provider and storage choices behind existing extension points. Preserve the lightweight Core, central package rules and NativeAOT paths. Use synthetic conversations and isolated tool doubles. Treat model output and retrieved content as data, with policy and approvals enforced at execution time.
+
+- [Runtime and provider review](.agents/skills/dotnet-ai/SKILL.md) — tool execution, agent sessions, provider adapters and streaming.
+- [Memory and retrieval evaluation](.agents/skills/engineering-verification/SKILL.md) — recall, ranking, context budgets and memory changes.
+- [Quality gate](.agents/skills/quality-gate/SKILL.md) — local verification, Quality Pass evidence and optional PrQi checks before handoff.
+
+Use existing tooling first. For a new dependency, document the concrete need, alternatives, resolved version and transitive impact, licensing, security, verification and rollback. Keep test tools out of runtime packages. Follow any stricter module rules.
+
+Keep review read-only unless changes are requested. Record checks run, failures and gaps. A passing check grants no permission to publish, merge or deploy.
