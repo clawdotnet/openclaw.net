@@ -1,0 +1,36 @@
+{
+  "gates": [
+    {
+      "id": "release-build",
+      "command": [
+        "dotnet",
+        "build",
+        "OpenClaw.Net.slnx",
+        "-c",
+        "Release"
+      ],
+      "timeout": 900
+    },
+    {
+      "id": "dotnet-tests",
+      "command": [
+        "dotnet",
+        "test",
+        "OpenClaw.Net.slnx",
+        "-c",
+        "Release",
+        "--no-build",
+        "--logger",
+        "trx",
+        "--results-directory",
+        "{report_dir}"
+      ],
+      "timeout": 1800,
+      "kind": "test",
+      "report": {
+        "format": "trx",
+        "path": "{report_dir}/*.trx"
+      }
+    }
+  ]
+}
